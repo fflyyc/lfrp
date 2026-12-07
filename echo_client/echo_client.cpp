@@ -1,4 +1,4 @@
-﻿// EchoClient.cpp : 此文件包含 "main" 函数。程序执行将在此处开始并结束。
+﻿// echo_client.cpp : 此文件包含 "main" 函数。程序执行将在此处开始并结束。
 //
 
 #include <iostream>
@@ -10,7 +10,7 @@
 #pragma comment(lib,"ws2_32.lib")
 #elif 1/*defined(USE_EPOLL)*/
 #include "../global.h"
-#include "../globalEpoll.h"
+#include "../global_epoll.h"
 #undef BUFFER_SIZE
 #else
 #include <sys/types.h>      
@@ -222,7 +222,7 @@ void ExitProcess()
     printf("%s %s,%d: test finish take %dms with %d correct in %d test count, TPC %f\n", GetCurTimeStr(), __FUNCTION__, __LINE__, nDiffTime, nCoCnt, nClCnt, nCountPerSec);
 #endif
 
-    // 打印失败内容：比如单机测试EchoServer抢不到资源，来不及accept；
+    // 打印失败内容：比如单机测试echo_server抢不到资源，来不及accept；
     for (size_t i = 0; i < nThreadCount; i++)
     {
         for (CSocketDataMap::iterator iter = pSockDataMapAry[i].begin(); iter != pSockDataMapAry[i].end(); iter++)
@@ -442,7 +442,7 @@ int mainEchoEpoll()
     // 初始化socket
     InitSocket();
 
-    InitLog("./EchoCli.txt");
+    InitLog("./echo_client.txt");
 
     // 初始化epooll工作线程相关
     SetBusWorkerCallBack(EchoCliRead, EchoCliWrite, EchoCliClose, EchoCliTrans, nullptr, EchoCliTimer);

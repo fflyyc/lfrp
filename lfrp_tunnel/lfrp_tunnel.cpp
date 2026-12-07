@@ -1,4 +1,4 @@
-﻿// lfrpTun.cpp : 此文件包含 "main" 函数。程序执行将在此处开始并结束。
+﻿// lfrp_tunnel.cpp : 此文件包含 "main" 函数。程序执行将在此处开始并结束。
 //
 
 #include <iostream>
@@ -9,7 +9,7 @@
 #include <vector>
 #include "../global.h"
 #include "../aes.h"
-#include "../globalEpoll.h"
+#include "../global_epoll.h"
 
 #pragma comment(lib,"ws2_32.lib")
 
@@ -39,7 +39,7 @@ void CloseVistorSocket(CSocketPair& pair)
     CSendBuffer buf;
     MakeTunEndPack(buf);
 #ifdef USE_AES
-    // lfrpTun的vecSendBuf里存AES加密后的数据，避免重复加解密
+    // lfrp_tunnel的vecSendBuf里存AES加密后的数据，避免重复加解密
     EncryptBuffer(buf);
 #endif
     pair.pServer->vecSendBuf.push_back(buf);
@@ -520,7 +520,7 @@ int mainSelect(SOCKET& sockListen)
 #endif
             if (nRet == 0)
             {
-                // lfrpSvr和lfrpCli都会发心跳，如果30秒还没数据，认为假连断开
+                // lfrp_server和lfrp_client都会发心跳，如果30秒还没数据，认为假连断开
                 CheckSocketTimeout(mapSocketPair);
             }
 
@@ -1076,7 +1076,7 @@ int TunTimer()
 int main(int argc, char** argv)
 {
     int nRet = 0;
-    PRINT_ERROR("%s Tun used as 'lfrpTun -p ListenPort -k AESKey', default is 'lfrpTun -p %d -k %s'\n", GetCurTimeStr(), nPort, strAesKey.c_str());
+    PRINT_ERROR("%s Usage: 'lfrp_tunnel -p ListenPort -k AESKey', default is 'lfrp_tunnel -p %d -k %s'\n", GetCurTimeStr(), nPort, strAesKey.c_str());
     int i = 0;
     for (i = 0; i < argc; i++)
     {
@@ -1103,9 +1103,9 @@ int main(int argc, char** argv)
     // 初始化socket
     InitSocket();
     
-    InitSection("Tun");
+    InitSection("lfrp_tunnel");
 #ifdef USE_EPOLL
-    InitLog("./Tun.txt");
+    InitLog("./lfrp_tunnel.txt");
     // 初始化epooll工作线程相关
     SetBusWorkerCallBack(TunRead, TunWrite, TunClose, TunProcessFirstRead, nullptr, TunTimer);
     InitWorkerThreads();

@@ -1,4 +1,4 @@
-﻿// lfrpCli.cpp : 此文件包含 "main" 函数。程序执行将在此处开始并结束。
+﻿// lfrp_client.cpp : 此文件包含 "main" 函数。程序执行将在此处开始并结束。
 //
 
 #include <iostream>
@@ -9,7 +9,7 @@
 #include <vector>
 #include "../global.h"
 #include "../aes.h"
-#include "../globalEpoll.h"
+#include "../global_epoll.h"
 
 #pragma comment(lib,"ws2_32.lib")
 
@@ -1095,7 +1095,7 @@ int CliTimer()
 int main(int argc, char** argv)
 {
     int nRet = 0;
-    PRINT_ERROR("%s Cli used as 'lfrpCli -th tunHost -tp tunPort -sp LocalServerPort -sn ServiceNumber -k AESKey', default is 'lfrpCli -th %s -tp %d -sp %d -sn %d -k %s'\n", GetCurTimeStr(), strTun.c_str(), nTunPort, nSvrPort, nServiceNumber, strAesKey.c_str());
+    PRINT_ERROR("%s Usage: 'lfrp_client -th tunHost -tp tunPort -sp LocalServerPort -sn ServiceNumber -k AESKey', default is 'lfrp_client -th %s -tp %d -sp %d -sn %d -k %s'\n", GetCurTimeStr(), strTun.c_str(), nTunPort, nSvrPort, nServiceNumber, strAesKey.c_str());
     int i = 0;
     for (i = 0; i < argc; i++)
     {
@@ -1167,10 +1167,10 @@ int main(int argc, char** argv)
     // 初始化socket
     InitSocket();
     
-    InitSection("Cli");
+    InitSection("lfrp_client");
 #ifdef USE_EPOLL
     uLastHeartBeatSec = GetCurSecond();
-    InitLog("./Cli.txt");
+    InitLog("./lfrp_client.txt");
     // 初始化epooll工作线程相关
     SetBusWorkerCallBack(CliRead, CliWrite, CliClose, CliTrans, CliPostAccept, CliTimer);
     InitWorkerThreads();

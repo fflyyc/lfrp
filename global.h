@@ -45,7 +45,7 @@ extern int geterror();
 /*******************************************************
 * 1.本程序为专用AES，只用一个全局key加密
 * 2.本程序一律采用fill模式，解包时自动按填充的折算
-* 3.本程序跟lfrpTun相关的数据流完全加密，不留数据头，避免被检测头
+* 3.本程序跟lfrp_tunnel相关的数据流完全加密，不留数据头，避免被检测头
 ********************************************************/
 #define USE_AES
 
@@ -96,15 +96,15 @@ enum PackTypeEnum
 // 记录
 enum RecordTypeEnum
 {
-    RECORD_TYPE_UNKNOW = 0,     // 未知类型，不需要记录，比如lfrpTun收到新建连接
-    RECORD_TYPE_TUN_RECV = 1,   // lfrpCli和lfrpSvr跟通道的接受
-    RECORD_TYPE_TUN_SEND,       // lfrpCli和lfrpSvr跟通道的发送
-    RECORD_TYPE_BUS_RECV,       // lfrpCli和lfrpSvr跟非通道的接受
-    RECORD_TYPE_BUS_SEND,       // lfrpCli和lfrpSvr跟非通道的发送
-    RECORD_TYPE_STUN_RECV,      // lfrpTun跟业务服务侧连接的接受
-    RECORD_TYPE_STUN_SEND,      // lfrpTun跟业务服务侧连接的发送
-    RECORD_TYPE_CTUN_RECV,      // lfrpTun跟客户侧连接的接受
-    RECORD_TYPE_CTUN_SEND,      // lfrpTun跟客户侧连接的发送
+    RECORD_TYPE_UNKNOW = 0,     // 未知类型，不需要记录，比如lfrp_tunnel收到新建连接
+    RECORD_TYPE_TUN_RECV = 1,   // lfrp_client和lfrp_server跟通道的接受
+    RECORD_TYPE_TUN_SEND,       // lfrp_client和lfrp_server跟通道的发送
+    RECORD_TYPE_BUS_RECV,       // lfrp_client和lfrp_server跟非通道的接受
+    RECORD_TYPE_BUS_SEND,       // lfrp_client和lfrp_server跟非通道的发送
+    RECORD_TYPE_STUN_RECV,      // lfrp_tunnel跟业务服务侧连接的接受
+    RECORD_TYPE_STUN_SEND,      // lfrp_tunnel跟业务服务侧连接的发送
+    RECORD_TYPE_CTUN_RECV,      // lfrp_tunnel跟客户侧连接的接受
+    RECORD_TYPE_CTUN_SEND,      // lfrp_tunnel跟客户侧连接的发送
 };
 
 
@@ -181,7 +181,7 @@ public:
     int nBufAlloc;              // 分配的pBuffer大小
 
     //发送队列
-    CVecSendBuffer vecSendBuf;      // lfrpTun里存AES加密数据，避免重复加解密；其他存原始数据
+    CVecSendBuffer vecSendBuf;      // lfrp_tunnel里存AES加密数据，避免重复加解密；其他存原始数据
 
     unsigned int nAcceptSec;    // Accept的时间
     unsigned int nLastRecvSec;  // 最后一次接收数据的时间，有心跳包，防止假连
@@ -205,7 +205,7 @@ public:
     CLfrpSocket* pServer;
     CLfrpSocket* pVistor;
 };
-typedef std::map<int, CSocketPair> CSocketPairMap;       // LfrpTun服务根据nServerNumber管理socket对
+typedef std::map<int, CSocketPair> CSocketPairMap;       // lfrp_tunnel服务根据nServerNumber管理socket对
 typedef CSocketPairMap::iterator iterSockets;
 typedef std::vector<CLfrpSocket*> CSocketVec;
 typedef std::map<int, CLfrpSocket*> CSocketMap;         // 业务端点根据soketID管理多连接
@@ -248,7 +248,7 @@ void MakeHeartBeatPack(CBuffer& buf);
 // User侧或Bussiness侧异常，组装通知另一侧断开的消息
 void MakeDataEndPack(CBuffer& buf, int nSocketID, int nSeq);    
 
-// LfrpTun服务根据一侧通道异常，组装通知Client或Server断开业务的消息
+// lfrp_tunnel服务根据一侧通道异常，组装通知Client或Server断开业务的消息
 void MakeTunEndPack(CBuffer& buf);        
 
 // 加密数据块

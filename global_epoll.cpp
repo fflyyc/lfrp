@@ -8,7 +8,7 @@
 #include <map>
 #include <vector>
 #include "global.h"
-#include "globalEpoll.h"
+#include "global_epoll.h"
 #include "aes.h"
 
 #ifdef USE_EPOLL

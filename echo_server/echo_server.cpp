@@ -1,4 +1,4 @@
-﻿// EchoServer.cpp : 此文件包含 "main" 函数。程序执行将在此处开始并结束。
+﻿// echo_server.cpp : 此文件包含 "main" 函数。程序执行将在此处开始并结束。
 //
 
 #include <stdlib.h>
@@ -10,7 +10,7 @@
 #pragma comment(lib,"ws2_32.lib")
 #elif 1/*defined(USE_EPOLL)*/
 #include "../global.h"
-#include "../globalEpoll.h"
+#include "../global_epoll.h"
 #undef BUFFER_SIZE
 #define closesocket close
 #else
@@ -328,7 +328,7 @@ int mainEchoEpoll()
     // 初始化socket
     InitSocket();
 
-    InitLog("./EchoSvr.txt");
+    InitLog("./echo_server.txt");
 
     // 初始化epooll工作线程相关
     SetBusWorkerCallBack(EchoSvrRead, EchoSvrWrite, EchoSvrClose, nullptr, nullptr, EchoSvrTimer);

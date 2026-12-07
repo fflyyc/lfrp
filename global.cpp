@@ -9,7 +9,7 @@
 #include <vector>
 #include "global.h"
 #include "aes.h"
-#include "globalEpoll.h"
+#include "global_epoll.h"
 #ifndef _WIN32
 #include<sys/time.h>
 #include <stdarg.h>
@@ -1139,16 +1139,16 @@ void RecordSocketData(RecordTypeEnum nType, int nSocket, char* pData, int nLen)
         sFile += "_bus_send_";
         break;
     case RECORD_TYPE_STUN_RECV:
-        sFile += "_tunS_recv_";
+        sFile += "_server_tunnel_recv_";
         break;
     case RECORD_TYPE_STUN_SEND:
-        sFile += "_tunS_send_";
+        sFile += "_server_tunnel_send_";
         break;
     case RECORD_TYPE_CTUN_RECV:
-        sFile += "_tunC_recv_";
+        sFile += "_client_tunnel_recv_";
         break;
     case RECORD_TYPE_CTUN_SEND:
-        sFile += "_tunC_send_";
+        sFile += "_client_tunnel_send_";
         break;
     case RECORD_TYPE_UNKNOW:
         return;

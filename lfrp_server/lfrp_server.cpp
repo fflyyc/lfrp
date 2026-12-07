@@ -1,4 +1,4 @@
-﻿// lfrpSvr.cpp : 此文件包含 "main" 函数。程序执行将在此处开始并结束。
+﻿// lfrp_server.cpp : 此文件包含 "main" 函数。程序执行将在此处开始并结束。
 //
 
 #include <iostream>
@@ -9,13 +9,13 @@
 #include <vector>
 #include "../global.h"
 #include "../aes.h"
-#include "../globalEpoll.h"
+#include "../global_epoll.h"
 
 #pragma comment(lib,"ws2_32.lib")
 
 // 本地业务服务信息
 std::string strSvr = "127.0.0.1";
-#if defined(_DEBUG) || !defined(_WIN32) // Windows调试模式和Linux模式，默认都连接EchoServer
+#if defined(_DEBUG) || !defined(_WIN32) // Windows调试模式和Linux模式，默认都连接echo_server
 int nSvrPort = 10001;
 #else
 int nSvrPort = 3389;
@@ -995,7 +995,7 @@ int SvrTimer()
 
 int main(int argc, char** argv)
 {
-    PRINT_ERROR("%s Cli used as 'lfrpSvr -th tunHost -tp tunPort -sh LocalServerHost -sp LocalServerPort -sn ServiceNumber -k AESKey', default is 'lfrpSvr -th %s -tp %d -sh %s -sp %d -sn %d -k %s'\n", \
+    PRINT_ERROR("%s Usage: 'lfrp_server -th tunHost -tp tunPort -sh LocalServerHost -sp LocalServerPort -sn ServiceNumber -k AESKey', default is 'lfrp_server -th %s -tp %d -sh %s -sp %d -sn %d -k %s'\n", \
         GetCurTimeStr(), strTun.c_str(), nTunPort, strSvr.c_str(), nSvrPort, nServiceNumber, strAesKey.c_str());
     int i = 0;
     for (i = 0; i < argc; i++)
@@ -1073,10 +1073,10 @@ int main(int argc, char** argv)
     // 初始化socket
     InitSocket();
     
-    InitSection("Svr");
+    InitSection("lfrp_server");
 #ifdef USE_EPOLL
     uLastHeartBeatSec =  GetCurSecond();
-    InitLog("./Svr.txt");
+    InitLog("./lfrp_server.txt");
     // 初始化epooll工作线程相关
     SetBusWorkerCallBack(SvrRead, SvrWrite, SvrClose, SvrTrans, nullptr, SvrTimer);
     InitWorkerThreads();
