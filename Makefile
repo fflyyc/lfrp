@@ -7,10 +7,10 @@ target_lfrp_client = ./bin/lfrp_client
 target_lfrp_server = ./bin/lfrp_server
 target_echo_client = ./bin/echo_client
 target_echo_server = ./bin/echo_server
-TARGETDIR = ./bin
-INCLUDE = -I /usr/include/
-dirlib = -L /usr/lib/
-lib = -lpthread
+target_dir = ./bin
+include_flags = -I /usr/include/
+library_dir_flags = -L /usr/lib/
+library_flags = -lpthread
 
 src = $(wildcard *.cpp)
 objs = $(patsubst %.cpp,%.o,$(src))
@@ -36,27 +36,27 @@ all : $(target_lfrp_tunnel) $(target_lfrp_client) $(target_lfrp_server) $(target
 #	mkdir -p ./bin
 
 $(target_lfrp_tunnel) : $(objs) $(objs_lfrp_tunnel)
-	@mkdir -p $(TARGETDIR)
-	g++ -DIN_LFRP_TUN $(CFLAGS) $(objs) $(objs_lfrp_tunnel) $(dirlib) $(lib) -o $(target_lfrp_tunnel) $(INCLUDE)
+	@mkdir -p $(target_dir)
+	g++ -Dlfrp_build_tunnel $(CFLAGS) $(objs) $(objs_lfrp_tunnel) $(library_dir_flags) $(library_flags) -o $(target_lfrp_tunnel) $(include_flags)
 	
 $(target_lfrp_client) : $(objs) $(objs_lfrp_client)
-	@mkdir -p $(TARGETDIR)
-	g++ -DIN_LFRP_CLI $(CFLAGS) $(objs) $(objs_lfrp_client) $(dirlib) $(lib) -o $(target_lfrp_client) $(INCLUDE)
+	@mkdir -p $(target_dir)
+	g++ -Dlfrp_build_client $(CFLAGS) $(objs) $(objs_lfrp_client) $(library_dir_flags) $(library_flags) -o $(target_lfrp_client) $(include_flags)
 	
 $(target_lfrp_server) : $(objs) $(objs_lfrp_server)
-	@mkdir -p $(TARGETDIR)
-	g++ -DIN_LFRP_SVR $(CFLAGS) $(objs) $(objs_lfrp_server) $(dirlib) $(lib) -o $(target_lfrp_server) $(INCLUDE)
+	@mkdir -p $(target_dir)
+	g++ -Dlfrp_build_server $(CFLAGS) $(objs) $(objs_lfrp_server) $(library_dir_flags) $(library_flags) -o $(target_lfrp_server) $(include_flags)
 	
 $(target_echo_client) : $(objs_echo_client)
-	@mkdir -p $(TARGETDIR)
-	g++ $(CFLAGS) $(objs) $(objs_echo_client) $(dirlib) $(lib) -o $(target_echo_client) $(INCLUDE)
+	@mkdir -p $(target_dir)
+	g++ $(CFLAGS) $(objs) $(objs_echo_client) $(library_dir_flags) $(library_flags) -o $(target_echo_client) $(include_flags)
 	
 $(target_echo_server) : $(objs_echo_server)
-	@mkdir -p $(TARGETDIR)
-	g++ $(CFLAGS) $(objs) $(objs_echo_server) $(dirlib) $(lib) -o $(target_echo_server) $(INCLUDE)
+	@mkdir -p $(target_dir)
+	g++ $(CFLAGS) $(objs) $(objs_echo_server) $(library_dir_flags) $(library_flags) -o $(target_echo_server) $(include_flags)
 
 %.o: %.cpp
-	g++ $(CFLAGS) $(INCLUDE) $(lib) $(dirlib) -c $< -o $@ 
+	g++ $(CFLAGS) $(include_flags) $(library_flags) $(library_dir_flags) -c $< -o $@
 
 .PHONY:clean
 clean:

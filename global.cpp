@@ -13,119 +13,119 @@
 #ifndef _WIN32
 #include<sys/time.h>
 #include <stdarg.h>
-int geterror() { return errno; }
+int get_last_socket_error() { return errno; }
 #endif
 
 #ifdef _WIN32
 #pragma comment(lib,"ws2_32.lib")
 #endif
 
-CLfrpSocket::CLfrpSocket()
+lfrp_socket::lfrp_socket()
 {
-    InitMember();
+    init_member();
 }
 
-CLfrpSocket::~CLfrpSocket()
+lfrp_socket::~lfrp_socket()
 {
-    ClearBuffer();
+    clear_buffer();
 }
 
-void CLfrpSocket::InitMember()
+void lfrp_socket::init_member()
 {
-    sock = INVALID_SOCKET;
-    Op = 0;
-    nMagicNum = MAGIC_NUMBER;
-    nType = PACK_TYPE_UNKNOW;
-    nPackLen = 0;
-    nServiceNumber = -1;
-    nSocketID = INVALID_SOCKET;
-    nPackSeq = 0;
-    nAcceptSec = 0;
-    nLastRecvSec = 0;
+    sock = invalid_socket;
+    event_flags = 0;
+    packet_magic = lfrp_magic_number;
+    type_code = packet_type_unknown;
+    packet_length = 0;
+    service_number = -1;
+    socket_id = invalid_socket;
+    packet_sequence = 0;
+    accepted_at_seconds = 0;
+    last_receive_seconds = 0;
 
-    nBufLen = 0;
-    pBuffer = nullptr;
-    nBufAlloc = 0;
-    memset(Buffer, 0, ELEM_BUFFER_SIZE);
+    buffered_length = 0;
+    buffer_ptr = nullptr;
+    buffer_capacity = 0;
+    memset(inline_buffer, 0, lfrp_elem_buffer_size);
 
-    // 除了析构，只有Tun会ClearBuffer，没必要清除时间
-    //uCreateTime = GetCurMilliSecond();
+    // 除了析构，只有Tun会clear_buffer，没必要清除时间
+    //created_at_seconds = get_current_milliseconds();
 
-#ifdef USE_AES
-    pEncBuffer = nullptr;
-    nEncBufAlloc = 0;
-    nEncBufLen = 0;
-    memset(EncBuffer, 0, ELEM_BUFFER_SIZE);
+#ifdef lfrp_use_aes
+    encrypted_buffer_ptr = nullptr;
+    encrypted_buffer_capacity = 0;
+    encrypted_buffered_length = 0;
+    memset(inline_encrypted_buffer, 0, lfrp_elem_buffer_size);
 #endif
 }
 
-void CLfrpSocket::ClearBuffer()
+void lfrp_socket::clear_buffer()
 {
-    if (pBuffer)
+    if (buffer_ptr)
     {
-        delete[] pBuffer;
-        pBuffer = nullptr;
-        nBufAlloc = 0;
+        delete[] buffer_ptr;
+        buffer_ptr = nullptr;
+        buffer_capacity = 0;
     }
 
-#ifdef USE_AES
-    if (pEncBuffer)
+#ifdef lfrp_use_aes
+    if (encrypted_buffer_ptr)
     {
-        delete[] pEncBuffer;
-        pEncBuffer = nullptr;
-        nEncBufAlloc = 0;
+        delete[] encrypted_buffer_ptr;
+        encrypted_buffer_ptr = nullptr;
+        encrypted_buffer_capacity = 0;
     }
-    nEncBufLen = 0;
-    memset(EncBuffer, 0, ELEM_BUFFER_SIZE);
+    encrypted_buffered_length = 0;
+    memset(inline_encrypted_buffer, 0, lfrp_elem_buffer_size);
 #endif
 
-    Op = 0;
-    nType = PACK_TYPE_UNKNOW;
-    nBufLen = 0;
-    nPackLen = 0;
-    //nServiceNumber = -1;
-    nSocketID = INVALID_SOCKET;
-    nPackSeq = 0;
-    memset(Buffer, 0, ELEM_BUFFER_SIZE);
+    event_flags = 0;
+    type_code = packet_type_unknown;
+    buffered_length = 0;
+    packet_length = 0;
+    //service_number = -1;
+    socket_id = invalid_socket;
+    packet_sequence = 0;
+    memset(inline_buffer, 0, lfrp_elem_buffer_size);
 
-    uCreateTime = 0;
+    created_at_seconds = 0;
 
-    for (int i = 0; i < vecSendBuf.size(); i++)
+    for (int i = 0; i < send_queue.size(); i++)
     {
-        CSendBuffer& buf = vecSendBuf[i];
-        if (buf.pBuffer)
+        send_buffer& buf = send_queue[i];
+        if (buf.buffer_ptr)
         {
-            delete[] buf.pBuffer;
+            delete[] buf.buffer_ptr;
         }
     }
-    vecSendBuf.clear();
+    send_queue.clear();
 }
 
-void LfrpSetFD(CLfrpSocket* pSocket, fd_set& fdRead, fd_set& fdWrite)
+void lfrp_set_fds(lfrp_socket* socket_state, fd_set& read_fd_set, fd_set& write_fd_set)
 {
-    if (pSocket != nullptr)
+    if (socket_state != nullptr)
     {
         //对需要send的客户端连接select
-        if (pSocket->Op == OP_WRITE)
+        if (socket_state->event_flags == lfrp_op_write)
         {
-            FD_SET(pSocket->sock, &fdWrite);
+            FD_SET(socket_state->sock, &write_fd_set);
         }
         //对所有的客户端连接select
-        FD_SET(pSocket->sock, &fdRead);
+        FD_SET(socket_state->sock, &read_fd_set);
     }
 }
 
-int ParsePackHeader(CLfrpSocket* pSocket)
+int parse_packet_header(lfrp_socket* socket_state)
 {
-    if (pSocket->nType == PACK_TYPE_UNKNOW)
+    if (socket_state->type_code == packet_type_unknown)
     {
-        if (pSocket->nBufLen >= PACK_SIZE_HEADER)
+        if (socket_state->buffered_length >= lfrp_pack_size_header)
         {
-            int* pStream = (int*)GetSocketBuffer(pSocket);
-            if (pStream[0] == MAGIC_NUMBER)
+            int* stream_buffer = (int*)get_socket_buffer(socket_state);
+            if (stream_buffer[0] == lfrp_magic_number)
             {
-                pSocket->nType = pStream[1];
-                pSocket->nPackLen = pStream[2];
+                socket_state->type_code = stream_buffer[1];
+                socket_state->packet_length = stream_buffer[2];
             }
             else
             {
@@ -135,33 +135,33 @@ int ParsePackHeader(CLfrpSocket* pSocket)
         }
     }
 
-    if (pSocket->nType == PACK_TYPE_AUTH_SERVER || pSocket->nType == PACK_TYPE_AUTH_VISTOR)
+    if (socket_state->type_code == packet_type_auth_server || socket_state->type_code == packet_type_auth_visitor)
     {
-        if (pSocket->nBufLen >= PACK_SIZE_AUTH)
+        if (socket_state->buffered_length >= lfrp_pack_size_auth)
         {
-            int* pStream = (int*)GetSocketBuffer(pSocket);
-            pSocket->nServiceNumber = pStream[3];
+            int* stream_buffer = (int*)get_socket_buffer(socket_state);
+            socket_state->service_number = stream_buffer[3];
         }
     }
-    else if (pSocket->nType >= PACK_TYPE_DATA_BEG && pSocket->nType <= PACK_TYPE_DATA_END)
+    else if (socket_state->type_code >= packet_type_data_begin && socket_state->type_code <= packet_type_data_end)
     {
-        if (pSocket->nBufLen >= PACK_SIZE_DATA)
+        if (socket_state->buffered_length >= lfrp_pack_size_data)
         {
-            int* pStream = (int*)GetSocketBuffer(pSocket);
-            pSocket->nSocketID = pStream[3];
-            pSocket->nPackSeq = pStream[4];
+            int* stream_buffer = (int*)get_socket_buffer(socket_state);
+            socket_state->socket_id = stream_buffer[3];
+            socket_state->packet_sequence = stream_buffer[4];
         }
     }
-    else if (pSocket->nType >= PACK_TYPE_TUN_BEG && pSocket->nType <= PACK_TYPE_TUN_END)
+    else if (socket_state->type_code >= packet_type_tunnel_begin && socket_state->type_code <= packet_type_tunnel_end)
     {
-        if (pSocket->nBufLen >= PACK_SIZE_HEADER)
+        if (socket_state->buffered_length >= lfrp_pack_size_header)
         {
             // nothing added for Tun pack
         }
     }
-    else if (pSocket->nType == PACK_TYPE_HEART_BEAT)
+    else if (socket_state->type_code == packet_type_heartbeat)
     {
-        if (pSocket->nBufLen >= PACK_SIZE_HEADER)
+        if (socket_state->buffered_length >= lfrp_pack_size_header)
         {
             // nothing added for Tun pack
         }
@@ -170,15 +170,15 @@ int ParsePackHeader(CLfrpSocket* pSocket)
     return 0;
 }
 
-int ParsePackHeader(char* pBuffer, int nBufLen, int& nType, int& nPackLen)
+int parse_packet_header(char* buffer_ptr, int buffered_length, int& type_code, int& packet_length)
 {
-    if (nBufLen >= PACK_SIZE_HEADER)
+    if (buffered_length >= lfrp_pack_size_header)
     {
-        int* pStream = (int*)pBuffer;
-        if (pStream[0] == MAGIC_NUMBER)
+        int* stream_buffer = (int*)buffer_ptr;
+        if (stream_buffer[0] == lfrp_magic_number)
         {
-            nType = pStream[1];
-            nPackLen = pStream[2];
+            type_code = stream_buffer[1];
+            packet_length = stream_buffer[2];
         }
         else
         {
@@ -190,427 +190,427 @@ int ParsePackHeader(char* pBuffer, int nBufLen, int& nType, int& nPackLen)
     return 0;
 }
 
-char* GetSocketBuffer(CLfrpSocket* pSocket)
+char* get_socket_buffer(lfrp_socket* socket_state)
 {
-    if (pSocket->nBufLen > ELEM_BUFFER_SIZE)
+    if (socket_state->buffered_length > lfrp_elem_buffer_size)
     {
-        return pSocket->pBuffer;
+        return socket_state->buffer_ptr;
     }
     else
     {
-        return pSocket->Buffer;
+        return socket_state->inline_buffer;
     }
 }
 
-char* GetSocketEncBuffer(CLfrpSocket* pSocket)
+char* get_socket_encrypted_buffer(lfrp_socket* socket_state)
 {
-    if (pSocket->nEncBufLen > ELEM_BUFFER_SIZE)
+    if (socket_state->encrypted_buffered_length > lfrp_elem_buffer_size)
     {
-        return pSocket->pEncBuffer;
+        return socket_state->encrypted_buffer_ptr;
     }
     else
     {
-        return pSocket->EncBuffer;
+        return socket_state->inline_encrypted_buffer;
     }
 }
 
-bool AddDataToSocketBuffer(char Buffer[], char*& pBuffer, int& nBufLen, int& nBufAlloc, char* pData, int nRet)
+bool add_data_to_socket_buffer(char inline_buffer[], char*& buffer_ptr, int& buffered_length, int& buffer_capacity, char* data_ptr, int result)
 {
     // 拷贝数据
-    if (nBufLen + nRet <= ELEM_BUFFER_SIZE)
+    if (buffered_length + result <= lfrp_elem_buffer_size)
     { // 只用Buffer
-        memcpy(&(Buffer[nBufLen]), pData, nRet);
-        nBufLen += nRet;
+        memcpy(&(inline_buffer[buffered_length]), data_ptr, result);
+        buffered_length += result;
     }
     else
-    { // 新数据存在pBuffer
-        char* pNewBuf = nullptr;
-        if (nBufLen + nRet > nBufAlloc)
-        { // 原存储不够（原先存Buffer或pBuffer）
+    { // 新数据存在buffer_ptr
+        char* new_buffer = nullptr;
+        if (buffered_length + result > buffer_capacity)
+        { // 原存储不够（原先存Buffer或buffer_ptr）
             // 2倍扩张
-            if (nBufAlloc == 0)
-                nBufAlloc = ELEM_BUFFER_SIZE * 2;     // 初始2倍
-            while (nBufAlloc < nBufLen + nRet)
+            if (buffer_capacity == 0)
+                buffer_capacity = lfrp_elem_buffer_size * 2;     // 初始2倍
+            while (buffer_capacity < buffered_length + result)
             {
-                nBufAlloc = nBufAlloc * 2;
+                buffer_capacity = buffer_capacity * 2;
             }
-            pNewBuf = new char[nBufAlloc];
+            new_buffer = new char[buffer_capacity];
 
-            if (nBufLen > ELEM_BUFFER_SIZE)
-            { // 原先数据存在pBuffer
-                memcpy(pNewBuf, pBuffer, nBufLen);
-                memcpy(&(pNewBuf[nBufLen]), pData, nRet);
-                delete[] pBuffer;
-                pBuffer = pNewBuf;
+            if (buffered_length > lfrp_elem_buffer_size)
+            { // 原先数据存在buffer_ptr
+                memcpy(new_buffer, buffer_ptr, buffered_length);
+                memcpy(&(new_buffer[buffered_length]), data_ptr, result);
+                delete[] buffer_ptr;
+                buffer_ptr = new_buffer;
             }
             else
             { // 原先数据存在Buffer
-                memcpy(pNewBuf, Buffer, nBufLen);
-                memcpy(&(pNewBuf[nBufLen]), pData, nRet);
-                pBuffer = pNewBuf;
+                memcpy(new_buffer, inline_buffer, buffered_length);
+                memcpy(&(new_buffer[buffered_length]), data_ptr, result);
+                buffer_ptr = new_buffer;
             }
         }
         else
-        { // 够的，肯定已经有pBuffer了，直接加数据即可
-            memcpy(&(pBuffer[nBufLen]), pData, nRet);
+        { // 够的，肯定已经有buffer_ptr了，直接加数据即可
+            memcpy(&(buffer_ptr[buffered_length]), data_ptr, result);
         }
 
-        nBufLen = nBufLen + nRet;
+        buffered_length = buffered_length + result;
     }
 
     return true;
 }
 
-bool RemoveDataFromSocketBuffer(char Buffer[], char*& pBuffer, int& nBufLen, int& nBufAlloc, char* pBuf, int& nPackLen)
+bool remove_data_from_socket_buffer(char inline_buffer[], char*& buffer_ptr, int& buffered_length, int& buffer_capacity, char* destination_buffer, int& packet_length)
 {
-    if (nPackLen <= 0 || nBufLen < nPackLen)
+    if (packet_length <= 0 || buffered_length < packet_length)
         return false;
 
-    if (nBufLen > ELEM_BUFFER_SIZE)
+    if (buffered_length > lfrp_elem_buffer_size)
     {
-        memcpy(pBuf, pBuffer, nPackLen);
-        if (nBufLen - nPackLen > ELEM_BUFFER_SIZE)
-        { //仍存pBuffer
-            memmove(pBuffer, &(pBuffer[nPackLen]), nBufLen - nPackLen);
+        memcpy(destination_buffer, buffer_ptr, packet_length);
+        if (buffered_length - packet_length > lfrp_elem_buffer_size)
+        { //仍存buffer_ptr
+            memmove(buffer_ptr, &(buffer_ptr[packet_length]), buffered_length - packet_length);
         }
         else
         { // 移到Buffer
-            memcpy(Buffer, &(pBuffer[nPackLen]), nBufLen - nPackLen);
-            delete[] pBuffer;
-            pBuffer = nullptr;
-            nBufAlloc = 0;
+            memcpy(inline_buffer, &(buffer_ptr[packet_length]), buffered_length - packet_length);
+            delete[] buffer_ptr;
+            buffer_ptr = nullptr;
+            buffer_capacity = 0;
         }
     }
     else
     {
-        memcpy(pBuf, Buffer, nPackLen);
-        memmove(Buffer, &(Buffer[nPackLen]), nBufLen - nPackLen);
+        memcpy(destination_buffer, inline_buffer, packet_length);
+        memmove(inline_buffer, &(inline_buffer[packet_length]), buffered_length - packet_length);
     }
 
-    nBufLen -= nPackLen;
-    nPackLen = 0;
+    buffered_length -= packet_length;
+    packet_length = 0;
 
     return true;
 }
 
-int AddAESRecvData(CLfrpSocket* pSocket, char* Buffer, int nRet)
+int add_aes_recv_data(lfrp_socket* socket_state, char* inline_buffer, int result)
 {
-    pSocket->nLastRecvSec = GetCurSecond();
-    PRINT_INFO("%s %s,%d: LfrpRecv recv pack size %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, nRet);
-#ifdef USE_AES
+    socket_state->last_receive_seconds = get_current_seconds();
+    lfrp_print_info("%s %s,%d: lfrp_recv recv pack size %d\n", get_current_time_string(), __FUNCTION__, __LINE__, result);
+#ifdef lfrp_use_aes
     // 先加数据到编码缓存
-    AddDataToSocketBuffer(pSocket->EncBuffer, pSocket->pEncBuffer, pSocket->nEncBufLen, pSocket->nEncBufAlloc, Buffer, nRet);
-    if (pSocket->nEncBufLen >= AES_BLOCK_SIZE)
+    add_data_to_socket_buffer(socket_state->inline_encrypted_buffer, socket_state->encrypted_buffer_ptr, socket_state->encrypted_buffered_length, socket_state->encrypted_buffer_capacity, inline_buffer, result);
+    if (socket_state->encrypted_buffered_length >= lfrp_aes_block_size)
     { // 有足够的解码数据了
-        int nPackLen = pSocket->nEncBufLen / AES_BLOCK_SIZE * AES_BLOCK_SIZE;   // 取整块
-        char* pBuf = new char[nPackLen];
-        if (pBuf)
+        int packet_length = socket_state->encrypted_buffered_length / lfrp_aes_block_size * lfrp_aes_block_size;   // 取整块
+        char* destination_buffer = new char[packet_length];
+        if (destination_buffer)
         {
-            int nDecPackLen = nPackLen;
-            if (RemoveDataFromSocketBuffer(pSocket->EncBuffer, pSocket->pEncBuffer, pSocket->nEncBufLen, pSocket->nEncBufAlloc, pBuf, nPackLen))
+            int decrypted_packet_length = packet_length;
+            if (remove_data_from_socket_buffer(socket_state->inline_encrypted_buffer, socket_state->encrypted_buffer_ptr, socket_state->encrypted_buffered_length, socket_state->encrypted_buffer_capacity, destination_buffer, packet_length))
             {
-                CAES cAes;
-                int nDecLen = 0;
-                char* pDec = (char*)cAes.Decrypt(pBuf, nDecPackLen, nDecLen);
-                if (pDec && nDecLen >= AES_BLOCK_SIZE)   // 接触包至少有一个AES_BLOCK_SIZE，否则就是有问题
+                aes_cipher cipher;
+                int decrypted_length = 0;
+                char* decrypted_data = (char*)cipher.decrypt(destination_buffer, decrypted_packet_length, decrypted_length);
+                if (decrypted_data && decrypted_length >= lfrp_aes_block_size)   // 接触包至少有一个lfrp_aes_block_size，否则就是有问题
                 {
-                    bool bAddHeader = false;
-                    char* pData = pDec;
-                    int nDataLen = nDecLen;
-                    if (pSocket->nBufLen < PACK_SIZE_HEADER)
+                    bool add_header = false;
+                    char* data_ptr = decrypted_data;
+                    int data_length = decrypted_length;
+                    if (socket_state->buffered_length < lfrp_pack_size_header)
                     { // 原先不够，拷贝包头大小过去解析，否则如果原先有头信息了，不需要拷贝节省性能
-                        bAddHeader = true;
+                        add_header = true;
                     }
                     // 一次可能收到多个包，循环处理
-                    while (nDataLen >= AES_BLOCK_SIZE)
+                    while (data_length >= lfrp_aes_block_size)
                     {
-                        if (bAddHeader)
+                        if (add_header)
                         { // 原先不够，拷贝包头大小过去解析，否则如果原先有头信息了，不需要拷贝节省性能
-                            //PRINT_INFO("%s %s,%d: Add header size %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, PACK_SIZE_HEADER);
-                            AddDataToSocketBuffer(pSocket->Buffer, pSocket->pBuffer, pSocket->nBufLen, pSocket->nBufAlloc, pData, PACK_SIZE_HEADER);
-                            pData += PACK_SIZE_HEADER;
-                            nDataLen -= PACK_SIZE_HEADER;
+                            //lfrp_print_info("%s %s,%d: Add header size %d\n", get_current_time_string(), __FUNCTION__, __LINE__, lfrp_pack_size_header);
+                            add_data_to_socket_buffer(socket_state->inline_buffer, socket_state->buffer_ptr, socket_state->buffered_length, socket_state->buffer_capacity, data_ptr, lfrp_pack_size_header);
+                            data_ptr += lfrp_pack_size_header;
+                            data_length -= lfrp_pack_size_header;
                         }
-                        int nParseRet = ParsePackHeader(pSocket);
-                        if (nParseRet < 0)
+                        int parse_result = parse_packet_header(socket_state);
+                        if (parse_result < 0)
                         {
                             // 如果是非法包，长度不够到这里10s还没收到认证包会断开，长度足够进入这个逻辑需要跳出
-                            PRINT_ERROR("%s %s,%d: receive illegal Pack size %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, nRet);
-                            delete[] pDec;
-                            delete[] pBuf;
-                            return nParseRet;
+                            lfrp_print_error("%s %s,%d: receive illegal Pack size %d\n", get_current_time_string(), __FUNCTION__, __LINE__, result);
+                            delete[] decrypted_data;
+                            delete[] destination_buffer;
+                            return parse_result;
                         }
 
-                        int nBufLen = 0;
-                        int nPackLen = 0;
+                        int buffered_length = 0;
+                        int packet_length = 0;
                         // Buffer里可能多个包，需要连到最后一个包上。取出最后一个包已经收到的数据，以及包大小
-                        int nPackRet = GetLastPackLenInfo(pSocket, nBufLen, nPackLen);
-                        if (nPackRet < 0)
+                        int packet_result = get_last_packet_length_info(socket_state, buffered_length, packet_length);
+                        if (packet_result < 0)
                         { 
                             // 如果服务有丢包，失败
-                            PRINT_ERROR("%s %s,%d: receive Pack error %d, the network has drop some packet\n", GetCurTimeStr(), __FUNCTION__, __LINE__, nPackRet);
-                            delete[] pDec;
-                            delete[] pBuf;
-                            return nParseRet;
+                            lfrp_print_error("%s %s,%d: receive Pack error %d, the network has drop some packet\n", get_current_time_string(), __FUNCTION__, __LINE__, packet_result);
+                            delete[] decrypted_data;
+                            delete[] destination_buffer;
+                            return parse_result;
                         }
-                        if (nBufLen + nDataLen > nPackLen)
+                        if (buffered_length + data_length > packet_length)
                         { // 如果包收全了，解码包里才会有补码，跳过补码
-                            int nFillLen = ((nPackLen + AES_BLOCK_SIZE - 1) / AES_BLOCK_SIZE) * AES_BLOCK_SIZE - nPackLen;
-                            //PRINT_INFO("%s %s,%d: aes fill size %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, nFillLen);
-                            //if (nFillLen)
+                            int padding_length = ((packet_length + lfrp_aes_block_size - 1) / lfrp_aes_block_size) * lfrp_aes_block_size - packet_length;
+                            //lfrp_print_info("%s %s,%d: aes fill size %d\n", get_current_time_string(), __FUNCTION__, __LINE__, padding_length);
+                            //if (padding_length)
                             {
-                                int nRPackLen = nPackLen - nBufLen; // 剩余包大小是整个包大小减去已经移到Buffer里的
-                                if (nRPackLen > 0)
+                                int recovered_packet_length = packet_length - buffered_length; // 剩余包大小是整个包大小减去已经移到Buffer里的
+                                if (recovered_packet_length > 0)
                                 { // 剩余包还有内容，先填入
-                                    //PRINT_INFO("%s %s,%d: Add nRPackLen size %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, nRPackLen);
-                                    AddDataToSocketBuffer(pSocket->Buffer, pSocket->pBuffer, pSocket->nBufLen, pSocket->nBufAlloc, pData, nRPackLen);
+                                    //lfrp_print_info("%s %s,%d: Add recovered_packet_length size %d\n", get_current_time_string(), __FUNCTION__, __LINE__, recovered_packet_length);
+                                    add_data_to_socket_buffer(socket_state->inline_buffer, socket_state->buffer_ptr, socket_state->buffered_length, socket_state->buffer_capacity, data_ptr, recovered_packet_length);
                                 }
-                                pData = pData + nRPackLen + nFillLen;
-                                nDataLen = nDataLen - nRPackLen - nFillLen;
+                                data_ptr = data_ptr + recovered_packet_length + padding_length;
+                                data_length = data_length - recovered_packet_length - padding_length;
                             }
 
-                            // 剩余nDataLen是下个包，继续解析
-                            bAddHeader = true;  // 下个包需要先添加包头
+                            // 剩余data_length是下个包，继续解析
+                            add_header = true;  // 下个包需要先添加包头
                             //continue;
                         }
                         else
                         {
                             // 如果包还没收全或正好收全，不会碰到补码，直接添加
-                            if (nDataLen)
+                            if (data_length)
                             {
-                                //PRINT_INFO("%s %s,%d: Add rest nDataLen size %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, nDataLen);
-                                AddDataToSocketBuffer(pSocket->Buffer, pSocket->pBuffer, pSocket->nBufLen, pSocket->nBufAlloc, pData, nDataLen);
-                                nDataLen = 0;
+                                //lfrp_print_info("%s %s,%d: Add rest data_length size %d\n", get_current_time_string(), __FUNCTION__, __LINE__, data_length);
+                                add_data_to_socket_buffer(socket_state->inline_buffer, socket_state->buffer_ptr, socket_state->buffered_length, socket_state->buffer_capacity, data_ptr, data_length);
+                                data_length = 0;
                             }
                         }
                     }
 
-                    delete[] pDec;
+                    delete[] decrypted_data;
                 }
                 else
                 {
-                    PRINT_ERROR("%s %s,%d: aes decrypt error\n", GetCurTimeStr(), __FUNCTION__, __LINE__);
+                    lfrp_print_error("%s %s,%d: aes decrypt error\n", get_current_time_string(), __FUNCTION__, __LINE__);
                 }
             }
-            delete[] pBuf;
+            delete[] destination_buffer;
         }
         else
         {
-            PRINT_ERROR("%s %s,%d: new buffer error size %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, nPackLen);
+            lfrp_print_error("%s %s,%d: new buffer error size %d\n", get_current_time_string(), __FUNCTION__, __LINE__, packet_length);
         }
     }
 
 #else
-    AddDataToSocketBuffer(pSocket->Buffer, pSocket->pBuffer, pSocket->nBufLen, pSocket->nBufAlloc, Buffer, nRet);
+    add_data_to_socket_buffer(socket_state->inline_buffer, socket_state->buffer_ptr, socket_state->buffered_length, socket_state->buffer_capacity, inline_buffer, result);
 #endif
 
     // 非AES加密的首个包在这里解析
-    int nParseRet = ParsePackHeader(pSocket);
-    if (nParseRet < 0)
+    int parse_result = parse_packet_header(socket_state);
+    if (parse_result < 0)
     {
-        return nParseRet;
+        return parse_result;
     }
-    return nRet;
+    return result;
 }
 
-int LfrpRecv(CLfrpSocket* pSocket, RecordTypeEnum nType)
+int lfrp_recv(lfrp_socket* socket_state, record_type type_code)
 {
-    if (pSocket == nullptr)
+    if (socket_state == nullptr)
     {
         return 0;
     }
 
     //开始recv
-    char Buffer[RECV_BUFFER_SIZE];
-    int nRet = recv(pSocket->sock, Buffer, RECV_BUFFER_SIZE, 0);
-    if (nRet == SOCKET_ERROR || nRet == 0)   // 远端断开触发=0
+    char inline_buffer[lfrp_recv_buffer_size];
+    int result = recv(socket_state->sock, inline_buffer, lfrp_recv_buffer_size, 0);
+    if (result == socket_error || result == 0)   // 远端断开触发=0
     {
-        return nRet;
+        return result;
     }
-    else if (nRet > 0)
+    else if (result > 0)
     {
-        //RecordSocketData(nType, pSocket->sock, Buffer, nRet);
-        if (AddAESRecvData(pSocket, Buffer, nRet) < 0)
+        //record_socket_data(type_code, socket_state->sock, Buffer, result);
+        if (add_aes_recv_data(socket_state, inline_buffer, result) < 0)
             return -1;
     }
-    return nRet;
+    return result;
 }
 
-int AddTunAESRecvData(CLfrpSocket* pSocket, char* Buffer, int nRet)
+int add_tunnel_aes_recv_data(lfrp_socket* socket_state, char* inline_buffer, int result)
 {
-    pSocket->nLastRecvSec = GetCurSecond();
-    PRINT_INFO("%s Svr %s,%d: LfrpRecv recv pack size %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, nRet);
+    socket_state->last_receive_seconds = get_current_seconds();
+    lfrp_print_info("%s Svr %s,%d: lfrp_recv recv pack size %d\n", get_current_time_string(), __FUNCTION__, __LINE__, result);
     // 先加数据到编码缓存
-    AddDataToSocketBuffer(pSocket->EncBuffer, pSocket->pEncBuffer, pSocket->nEncBufLen, pSocket->nEncBufAlloc, Buffer, nRet);
-    if (pSocket->nEncBufLen >= AES_BLOCK_SIZE)
+    add_data_to_socket_buffer(socket_state->inline_encrypted_buffer, socket_state->encrypted_buffer_ptr, socket_state->encrypted_buffered_length, socket_state->encrypted_buffer_capacity, inline_buffer, result);
+    if (socket_state->encrypted_buffered_length >= lfrp_aes_block_size)
     { // 有足够的解码数据了
-        CAES cAes;
-        int nDecLen = 0;
-        char* pDecHeader = (char*)cAes.Decrypt(GetSocketEncBuffer(pSocket), AES_BLOCK_SIZE, nDecLen);
-        int nType = PACK_TYPE_UNKNOW;
-        int nPackLen = 0;
+        aes_cipher cipher;
+        int decrypted_length = 0;
+        char* decrypted_header = (char*)cipher.decrypt(get_socket_encrypted_buffer(socket_state), lfrp_aes_block_size, decrypted_length);
+        int type_code = packet_type_unknown;
+        int packet_length = 0;
 
         // Parse AES package header
-        int nParseRet = ParsePackHeader(pDecHeader, nDecLen, nType, nPackLen);
-        if (nParseRet < 0)
+        int parse_result = parse_packet_header(decrypted_header, decrypted_length, type_code, packet_length);
+        if (parse_result < 0)
         {
             // 如果是非法包，长度不够到这里10s还没收到认证包会断开，长度足够进入这个逻辑需要跳出
-            PRINT_ERROR("%s %s,%d: receive illegal Pack size %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, nRet);
-            return nParseRet;
+            lfrp_print_error("%s %s,%d: receive illegal Pack size %d\n", get_current_time_string(), __FUNCTION__, __LINE__, result);
+            return parse_result;
         }
 
-        int nEncBufLen = ((nPackLen + AES_BLOCK_SIZE - 1) / AES_BLOCK_SIZE) * AES_BLOCK_SIZE;
-        int nFillLen = nEncBufLen - nPackLen;
-        if (pSocket->nEncBufLen >= nEncBufLen)
+        int encrypted_buffered_length = ((packet_length + lfrp_aes_block_size - 1) / lfrp_aes_block_size) * lfrp_aes_block_size;
+        int padding_length = encrypted_buffered_length - packet_length;
+        if (socket_state->encrypted_buffered_length >= encrypted_buffered_length)
         { // 包接收完全了
-            if (nType == PACK_TYPE_AUTH_SERVER || nType == PACK_TYPE_AUTH_VISTOR)
+            if (type_code == packet_type_auth_server || type_code == packet_type_auth_visitor)
             { // 认证包
-                char buf[AES_BLOCK_SIZE];
-                RemoveDataFromSocketBuffer(pSocket->EncBuffer, pSocket->pEncBuffer, pSocket->nEncBufLen, pSocket->nEncBufAlloc, buf, nEncBufLen);
+                char buf[lfrp_aes_block_size];
+                remove_data_from_socket_buffer(socket_state->inline_encrypted_buffer, socket_state->encrypted_buffer_ptr, socket_state->encrypted_buffered_length, socket_state->encrypted_buffer_capacity, buf, encrypted_buffered_length);
 
-                if (nPackLen <= nDecLen)
+                if (packet_length <= decrypted_length)
                 { // 包已经解码完全了
-                    AddDataToSocketBuffer(pSocket->Buffer, pSocket->pBuffer, pSocket->nBufLen, pSocket->nBufAlloc, pDecHeader, nPackLen);
-                    ParsePackHeader(pSocket);
+                    add_data_to_socket_buffer(socket_state->inline_buffer, socket_state->buffer_ptr, socket_state->buffered_length, socket_state->buffer_capacity, decrypted_header, packet_length);
+                    parse_packet_header(socket_state);
                 }
                 else
                 { // 认证包目前16字节，不会超过
-                    PRINT_ERROR("%s %s,%d: Auth Pack Size %d is bigger than decode len %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, nPackLen, nDecLen);
+                    lfrp_print_error("%s %s,%d: Auth Pack Size %d is bigger than decode len %d\n", get_current_time_string(), __FUNCTION__, __LINE__, packet_length, decrypted_length);
                 }
             }
-            else if (nType == PACK_TYPE_HEART_BEAT)
+            else if (type_code == packet_type_heartbeat)
             {// 心跳包丢弃
-                char buf[AES_BLOCK_SIZE];
-                RemoveDataFromSocketBuffer(pSocket->EncBuffer, pSocket->pEncBuffer, pSocket->nEncBufLen, pSocket->nEncBufAlloc, buf, nEncBufLen);
-                if (nPackLen > nDecLen)
+                char buf[lfrp_aes_block_size];
+                remove_data_from_socket_buffer(socket_state->inline_encrypted_buffer, socket_state->encrypted_buffer_ptr, socket_state->encrypted_buffered_length, socket_state->encrypted_buffer_capacity, buf, encrypted_buffered_length);
+                if (packet_length > decrypted_length)
                 { // 心跳包目前12字节，不会超过16字节
-                    PRINT_ERROR("%s %s,%d: HeartBeat Pack Size %d is bigger than decode len %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, nPackLen, nDecLen);
+                    lfrp_print_error("%s %s,%d: HeartBeat Pack Size %d is bigger than decode len %d\n", get_current_time_string(), __FUNCTION__, __LINE__, packet_length, decrypted_length);
                 }
             }
         }
     }
 
     // 非AES加密的首个包在这里解析
-    int nParseRet = ParsePackHeader(pSocket);
-    if (nParseRet < 0)
+    int parse_result = parse_packet_header(socket_state);
+    if (parse_result < 0)
     {
-        return nParseRet;
+        return parse_result;
     }
-    return nRet;
+    return result;
 }
 
 // 通道接收AES数据转发
-int LfrpTunAESRecv(CLfrpSocket* pSocket, RecordTypeEnum nType)
+int lfrp_tunnel_aes_recv(lfrp_socket* socket_state, record_type type_code)
 {
-    if (pSocket == nullptr)
+    if (socket_state == nullptr)
     {
         return 0;
     }
 
     //开始recv
-    char Buffer[RECV_BUFFER_SIZE];
-    int nRet = recv(pSocket->sock, Buffer, RECV_BUFFER_SIZE, 0);
-    if (nRet == SOCKET_ERROR || nRet == 0)   // 远端断开触发=0
+    char inline_buffer[lfrp_recv_buffer_size];
+    int result = recv(socket_state->sock, inline_buffer, lfrp_recv_buffer_size, 0);
+    if (result == socket_error || result == 0)   // 远端断开触发=0
     {
-        return nRet;
+        return result;
     }
-    else if (nRet > 0)
+    else if (result > 0)
     {
-        if (AddTunAESRecvData(pSocket, Buffer, nRet) < 0)
+        if (add_tunnel_aes_recv_data(socket_state, inline_buffer, result) < 0)
             return -1;
     }
-    return nRet;
+    return result;
 }
 
-void FetchOnePack(CLfrpSocket* pSocket, char* pBuf)
+void fetch_one_packet(lfrp_socket* socket_state, char* destination_buffer)
 {
-    if (RemoveDataFromSocketBuffer(pSocket->Buffer, pSocket->pBuffer, pSocket->nBufLen, pSocket->nBufAlloc, pBuf, pSocket->nPackLen))
+    if (remove_data_from_socket_buffer(socket_state->inline_buffer, socket_state->buffer_ptr, socket_state->buffered_length, socket_state->buffer_capacity, destination_buffer, socket_state->packet_length))
     {
-        pSocket->nType = PACK_TYPE_UNKNOW;
+        socket_state->type_code = packet_type_unknown;
 
         // 取走包要看下一个包内容，用于粘包时业务连续处理
-        ParsePackHeader(pSocket);
+        parse_packet_header(socket_state);
     }
 }
 
-bool MoveSendPack(CLfrpSocket* pSrcSocket, CLfrpSocket* pDesSocket)
+bool move_send_packet(lfrp_socket* source_socket, lfrp_socket* destination_socket)
 {
-    bool bDestSend = false;
-    if (pSrcSocket->nBufLen >= pSrcSocket->nPackLen && pSrcSocket->nPackLen > 0)
+    bool send_to_destination = false;
+    if (source_socket->buffered_length >= source_socket->packet_length && source_socket->packet_length > 0)
     {
-        if (pDesSocket)
+        if (destination_socket)
         {
-            CSendBuffer buf;
-            buf.nLen = pSrcSocket->nPackLen;
-            buf.pBuffer = new char[pSrcSocket->nPackLen];
-            FetchOnePack(pSrcSocket, buf.pBuffer);
-            pDesSocket->vecSendBuf.push_back(buf);
-            //pair.pVistor->Op = OP_WRITE;
-            bDestSend = true;
+            send_buffer buf;
+            buf.byte_length = source_socket->packet_length;
+            buf.buffer_ptr = new char[source_socket->packet_length];
+            fetch_one_packet(source_socket, buf.buffer_ptr);
+            destination_socket->send_queue.push_back(buf);
+            //pair.visitor_side->Op = lfrp_op_write;
+            send_to_destination = true;
 
-            int nType, nPakLen, nSocketID, nSeq;
-            GetInfoFromBuf(buf, nType, nPakLen, nSocketID, nSeq);
-            PRINT_INFO("%s %s,%d: socketID %d trans pack from sockID %d to sockID %d type %d size %d seq %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, \
-                nSocketID, pSrcSocket->sock, pDesSocket->sock, nType, nPakLen, nSeq);
+            int type_code, payload_packet_length, socket_id, sequence;
+            get_info_from_buffer(buf, type_code, payload_packet_length, socket_id, sequence);
+            lfrp_print_info("%s %s,%d: socketID %d trans pack from sockID %d to sockID %d type %d size %d seq %d\n", get_current_time_string(), __FUNCTION__, __LINE__, \
+                socket_id, source_socket->sock, destination_socket->sock, type_code, payload_packet_length, sequence);
 
             // 如果源有多个数据包，一次转过去
-            ParsePackHeader(pSrcSocket);
-            if (pSrcSocket->nType >= PACK_TYPE_DATA_BEG && pSrcSocket->nType <= PACK_TYPE_DATA_END)
+            parse_packet_header(source_socket);
+            if (source_socket->type_code >= packet_type_data_begin && source_socket->type_code <= packet_type_data_end)
             {
-                MoveSendPack(pSrcSocket, pDesSocket);
+                move_send_packet(source_socket, destination_socket);
             }
-            else if (pSrcSocket->nType >= PACK_TYPE_TUN_BEG && pSrcSocket->nType <= PACK_TYPE_TUN_END)
+            else if (source_socket->type_code >= packet_type_tunnel_begin && source_socket->type_code <= packet_type_tunnel_end)
             {
-                MoveSendPack(pSrcSocket, pDesSocket);
+                move_send_packet(source_socket, destination_socket);
             }
-            else if (pSrcSocket->nType == PACK_TYPE_HEART_BEAT)
+            else if (source_socket->type_code == packet_type_heartbeat)
             { // 中间如果有心跳包，取掉包进下一个循环
-                DropOnePack(pSrcSocket);
-                ParsePackHeader(pSrcSocket);
-                MoveSendPack(pSrcSocket, pDesSocket);
+                drop_one_packet(source_socket);
+                parse_packet_header(source_socket);
+                move_send_packet(source_socket, destination_socket);
             }
         }
     }
-    return bDestSend;
+    return send_to_destination;
 }
 
-bool MoveSendAESPack(CLfrpSocket* pSrcSocket, CLfrpSocket* pDesSocket)
+bool move_send_aes_packet(lfrp_socket* source_socket, lfrp_socket* destination_socket)
 {
-    bool bDestSend = false;
+    bool send_to_destination = false;
     // 如果源有多个数据包，一次转过去
-    while (pSrcSocket->nEncBufLen >= AES_BLOCK_SIZE)
+    while (source_socket->encrypted_buffered_length >= lfrp_aes_block_size)
     { // 有足够的解码数据了
-        CAES cAes;
-        int nDecLen = 0;
-        char* pDecHeader = (char*)cAes.Decrypt(GetSocketEncBuffer(pSrcSocket), AES_BLOCK_SIZE, nDecLen);
-        int nType = PACK_TYPE_UNKNOW;
-        int nPackLen = 0;
+        aes_cipher cipher;
+        int decrypted_length = 0;
+        char* decrypted_header = (char*)cipher.decrypt(get_socket_encrypted_buffer(source_socket), lfrp_aes_block_size, decrypted_length);
+        int type_code = packet_type_unknown;
+        int packet_length = 0;
 
         // Parse AES package header
-        int nParseRet = ParsePackHeader(pDecHeader, nDecLen, nType, nPackLen);
-        if (nParseRet < 0)
+        int parse_result = parse_packet_header(decrypted_header, decrypted_length, type_code, packet_length);
+        if (parse_result < 0)
         {
             // 如果是非法包，长度不够到这里10s还没收到认证包会断开，长度足够进入这个逻辑需要跳出
-            PRINT_ERROR("%s %s,%d: receive illegal Pack size ret %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, nParseRet);
-            return nParseRet;
+            lfrp_print_error("%s %s,%d: receive illegal Pack size ret %d\n", get_current_time_string(), __FUNCTION__, __LINE__, parse_result);
+            return parse_result;
         }
 
-        int nEncBufLen = ((nPackLen + AES_BLOCK_SIZE - 1) / AES_BLOCK_SIZE) * AES_BLOCK_SIZE;
-        int nFillLen = nEncBufLen - nPackLen;
-        if (pSrcSocket->nEncBufLen >= nEncBufLen)
+        int encrypted_buffered_length = ((packet_length + lfrp_aes_block_size - 1) / lfrp_aes_block_size) * lfrp_aes_block_size;
+        int padding_length = encrypted_buffered_length - packet_length;
+        if (source_socket->encrypted_buffered_length >= encrypted_buffered_length)
         { // 包接收完全了
-            CSendBuffer buf;
-            buf.nLen = nEncBufLen;
-            buf.pBuffer = new char[nEncBufLen];
-            RemoveDataFromSocketBuffer(pSrcSocket->EncBuffer, pSrcSocket->pEncBuffer, pSrcSocket->nEncBufLen, pSrcSocket->nEncBufAlloc, buf.pBuffer, nEncBufLen);
-            if (nType == PACK_TYPE_HEART_BEAT)
+            send_buffer buf;
+            buf.byte_length = encrypted_buffered_length;
+            buf.buffer_ptr = new char[encrypted_buffered_length];
+            remove_data_from_socket_buffer(source_socket->inline_encrypted_buffer, source_socket->encrypted_buffer_ptr, source_socket->encrypted_buffered_length, source_socket->encrypted_buffer_capacity, buf.buffer_ptr, encrypted_buffered_length);
+            if (type_code == packet_type_heartbeat)
             { // 心跳包丢弃
-                delete[] buf.pBuffer;
+                delete[] buf.buffer_ptr;
             }
             else
             {
-                pDesSocket->vecSendBuf.push_back(buf);
-                bDestSend = true;
+                destination_socket->send_queue.push_back(buf);
+                send_to_destination = true;
             }
         }
         else
@@ -619,176 +619,176 @@ bool MoveSendAESPack(CLfrpSocket* pSrcSocket, CLfrpSocket* pDesSocket)
         }
     }
 
-    return bDestSend;
+    return send_to_destination;
 }
 
-void DropOnePack(CLfrpSocket* pSocket)
+void drop_one_packet(lfrp_socket* socket_state)
 {
-    if (pSocket->nPackLen > RECV_BUFFER_SIZE + PACK_SIZE_HEADER_MAX)
+    if (socket_state->packet_length > lfrp_recv_buffer_size + lfrp_pack_size_header_max)
     {
-        char* pBuffer = new char[pSocket->nPackLen];
-        FetchOnePack(pSocket, pBuffer);
-        delete[] pBuffer;
+        char* buffer_ptr = new char[socket_state->packet_length];
+        fetch_one_packet(socket_state, buffer_ptr);
+        delete[] buffer_ptr;
     }
     else
     { // 不用new节约性能
-        char buffer[RECV_BUFFER_SIZE + PACK_SIZE_HEADER_MAX];
-        FetchOnePack(pSocket, buffer);
+        char buffer[lfrp_recv_buffer_size + lfrp_pack_size_header_max];
+        fetch_one_packet(socket_state, buffer);
     }
 }
 
-void MakeHeartBeatPack(CBuffer& buf)
+void make_heartbeat_packet(packet_buffer& buf)
 {
-    buf.pBuffer = new char[PACK_SIZE_HEADER];
-    buf.nLen = PACK_SIZE_HEADER;
-    int* pData = (int*)buf.pBuffer;
-    pData[0] = MAGIC_NUMBER;
-    pData[1] = PACK_TYPE_HEART_BEAT;
-    pData[2] = buf.nLen; 
+    buf.buffer_ptr = new char[lfrp_pack_size_header];
+    buf.byte_length = lfrp_pack_size_header;
+    int* data_ptr = (int*)buf.buffer_ptr;
+    data_ptr[0] = lfrp_magic_number;
+    data_ptr[1] = packet_type_heartbeat;
+    data_ptr[2] = buf.byte_length;
 }
 
-void MakeDataEndPack(CBuffer& buf,int nSocketID, int nSeq)
+void make_data_end_packet(packet_buffer& buf,int socket_id, int sequence)
 {
-    buf.pBuffer = new char[PACK_SIZE_DATA];
-    buf.nLen = PACK_SIZE_DATA;
-    int* pData = (int*)buf.pBuffer;
-    pData[0] = MAGIC_NUMBER;
-    pData[1] = PACK_TYPE_DATA_END;
-    pData[2] = buf.nLen;
-    pData[3] = nSocketID; // pSocket->nSocketID;
-    pData[4] = nSeq; // pSocket->nPackSeq;
+    buf.buffer_ptr = new char[lfrp_pack_size_data];
+    buf.byte_length = lfrp_pack_size_data;
+    int* data_ptr = (int*)buf.buffer_ptr;
+    data_ptr[0] = lfrp_magic_number;
+    data_ptr[1] = packet_type_data_end;
+    data_ptr[2] = buf.byte_length;
+    data_ptr[3] = socket_id; // socket_state->socket_id;
+    data_ptr[4] = sequence; // socket_state->packet_sequence;
 }
 
-void MakeTunEndPack(CBuffer& buf)
+void make_tunnel_end_packet(packet_buffer& buf)
 {
-    buf.pBuffer = new char[PACK_SIZE_HEADER];
-    buf.nLen = PACK_SIZE_HEADER;
-    int* pData = (int*)buf.pBuffer;
-    pData[0] = MAGIC_NUMBER;
-    pData[1] = PACK_TYPE_TUN_END;
-    pData[2] = buf.nLen;
+    buf.buffer_ptr = new char[lfrp_pack_size_header];
+    buf.byte_length = lfrp_pack_size_header;
+    int* data_ptr = (int*)buf.buffer_ptr;
+    data_ptr[0] = lfrp_magic_number;
+    data_ptr[1] = packet_type_tunnel_end;
+    data_ptr[2] = buf.byte_length;
 }
 
-void EncryptBuffer(CBuffer& buf)
+void encrypt_buffer(packet_buffer& buf)
 {
-    if (buf.nLen <= 0)
+    if (buf.byte_length <= 0)
         return;
 
-    int nEncLen = 0;
-    CAES cAes;
-    char* pEncBuffer = (char*)cAes.Encrypt(buf.pBuffer, buf.nLen, nEncLen, true);
-    delete[] buf.pBuffer;
-    buf.pBuffer = pEncBuffer;
-    buf.nLen = nEncLen;
+    int encrypted_length = 0;
+    aes_cipher cipher;
+    char* encrypted_buffer_ptr = (char*)cipher.encrypt(buf.buffer_ptr, buf.byte_length, encrypted_length, true);
+    delete[] buf.buffer_ptr;
+    buf.buffer_ptr = encrypted_buffer_ptr;
+    buf.byte_length = encrypted_length;
 }
 
-void CloseLfrpSocket(CLfrpSocket* pSocket)
+void close_lfrp_socket(lfrp_socket* socket_state)
 {
-    if (pSocket == nullptr)
+    if (socket_state == nullptr)
         return;
-    PRINT_INFO("%s %s,%d: close socketID %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, pSocket->sock);
+    lfrp_print_info("%s %s,%d: close socketID %d\n", get_current_time_string(), __FUNCTION__, __LINE__, socket_state->sock);
 
-#ifdef USE_EPOLL
-    EpollDeleteEvent(epollfd, pSocket->sock, DEFAULT_EPOLL_STAT);
-    SetServiceNum(pSocket->sock, -1);
-    RemoveSockFromInstanceMap(pSocket->sock);
+#ifdef lfrp_use_epoll
+    epoll_delete_event(epoll_fd, socket_state->sock, lfrp_default_epoll_stat);
+    set_service_number(socket_state->sock, -1);
+    remove_sock_from_instance_map(socket_state->sock);
 
     // todo, 关闭socket前需要清楚worker线程的待做buf，否则复用socket句柄会变成另外的消息，会触发误读写失败？
     // 最主要问题是运行错线程导致锁失败，目前是靠事件处理前再判断一次线程是否正确，这个无法从逻辑上保证，可能检测后再加入其他线程了
-    AddDelayClose(pSocket->sock);   // 延迟关闭，避免太早复用事件错乱
+    add_delay_close(socket_state->sock);   // 延迟关闭，避免太早复用事件错乱
 #else
-    if (pSocket->sock != INVALID_SOCKET)
+    if (socket_state->sock != invalid_socket)
     {
 #ifdef _WIN32
-        closesocket(pSocket->sock);
+        closesocket(socket_state->sock);
 #else
-        close(pSocket->sock);
+        close(socket_state->sock);
 #endif
     }
 #endif
 
-    pSocket->ClearBuffer();
-    pSocket->sock = INVALID_SOCKET;
+    socket_state->clear_buffer();
+    socket_state->sock = invalid_socket;
 }
 
-CSeqMap mapSeq; 
-int GetNextSeq(SeqEnum nType, int nSocketID)
+sequence_map map_seq;
+int get_next_sequence(sequence_kind type_code, int socket_id)
 {
     // 无效连接或者刚开始连接Seq都为0
-    if (nSocketID == INVALID_SOCKET)
+    if (socket_id == invalid_socket)
     {
         return 0;
     }
 
-    int nRetSeq = 0;
-    CSeqMap::iterator iter = mapSeq.find(nSocketID);
-    if (iter == mapSeq.end())
+    int result_sequence = 0;
+    sequence_map::iterator iter = map_seq.find(socket_id);
+    if (iter == map_seq.end())
     {
-        int nSeqBeg = 0;
-        if (nType == SEQ_CLIENT)
+        int sequence_start = 0;
+        if (type_code == seq_client)
         {
-            nSeqBeg = SEQ_CLIENT_BEG;
+            sequence_start = lfrp_seq_client_beg;
         }
         else
         {
-            nSeqBeg = SEQ_SERVER_BEG;
+            sequence_start = lfrp_seq_server_beg;
         }
-        nRetSeq = nSeqBeg;
-        mapSeq.insert(std::make_pair(nSocketID, nSeqBeg+1));
+        result_sequence = sequence_start;
+        map_seq.insert(std::make_pair(socket_id, sequence_start+1));
     }
     else
     {
-        nRetSeq = iter->second;
+        result_sequence = iter->second;
         iter->second++;
     }
-    return nRetSeq;
+    return result_sequence;
 }
 
-void RemoveSeqKey(int nSocketID)
+void remove_sequence_key(int socket_id)
 {
-    CSeqMap::iterator iter = mapSeq.find(nSocketID);
-    if (iter != mapSeq.end())
+    sequence_map::iterator iter = map_seq.find(socket_id);
+    if (iter != map_seq.end())
     {
-        mapSeq.erase(iter);
+        map_seq.erase(iter);
     }
 }
 
-void GetInfoFromBuf(CBuffer& buf, int& nType, int& nLen, int& nSocketID, int& nSeq)
+void get_info_from_buffer(packet_buffer& buf, int& type_code, int& byte_length, int& socket_id, int& sequence)
 {
-    nType = PACK_TYPE_UNKNOW;
-    nSocketID = INVALID_SOCKET;
-    nLen = 0;
-    nSeq = 0;
-    if (buf.nLen > PACK_SIZE_HEADER)
+    type_code = packet_type_unknown;
+    socket_id = invalid_socket;
+    byte_length = 0;
+    sequence = 0;
+    if (buf.byte_length > lfrp_pack_size_header)
     {
-        int* pData = (int*)buf.pBuffer;
-        nType = pData[1];
-        nLen = pData[2];
-        if (nType == PACK_TYPE_AUTH_SERVER || nType == PACK_TYPE_AUTH_VISTOR)
+        int* data_ptr = (int*)buf.buffer_ptr;
+        type_code = data_ptr[1];
+        byte_length = data_ptr[2];
+        if (type_code == packet_type_auth_server || type_code == packet_type_auth_visitor)
         {
-            if (nLen >= PACK_SIZE_AUTH)
+            if (byte_length >= lfrp_pack_size_auth)
             {
-                int nServiceNumber = pData[3];
+                int service_number = data_ptr[3];
             }
         }
-        else if (nType >= PACK_TYPE_DATA_BEG && nType <= PACK_TYPE_DATA_END)
+        else if (type_code >= packet_type_data_begin && type_code <= packet_type_data_end)
         {
-            if (nLen >= PACK_SIZE_DATA)
+            if (byte_length >= lfrp_pack_size_data)
             {
-                nSocketID = pData[3];
-                nSeq = pData[4];
+                socket_id = data_ptr[3];
+                sequence = data_ptr[4];
             }
         }
-        else if (nType >= PACK_TYPE_TUN_BEG && nType <= PACK_TYPE_TUN_END)
+        else if (type_code >= packet_type_tunnel_begin && type_code <= packet_type_tunnel_end)
         {
-            if (nLen >= PACK_SIZE_HEADER)
+            if (byte_length >= lfrp_pack_size_header)
             {
                 // nothing to get
             }
         }
-        else if (nType == PACK_TYPE_HEART_BEAT)
+        else if (type_code == packet_type_heartbeat)
         { 
-            if (nLen >= PACK_SIZE_HEADER)
+            if (byte_length >= lfrp_pack_size_header)
             {
                 // nothing to get
             }
@@ -796,361 +796,361 @@ void GetInfoFromBuf(CBuffer& buf, int& nType, int& nLen, int& nSocketID, int& nS
     }
 }
 
-int GetLastPackLenInfo(CLfrpSocket* pSocket, int& nBufLen, int& nPackLen)
+int get_last_packet_length_info(lfrp_socket* socket_state, int& buffered_length, int& packet_length)
 {
-    char* pBuffer = GetSocketBuffer(pSocket);
-    nBufLen = pSocket->nBufLen;
-    nPackLen = pSocket->nPackLen;
-    if (pBuffer)
+    char* buffer_ptr = get_socket_buffer(socket_state);
+    buffered_length = socket_state->buffered_length;
+    packet_length = socket_state->packet_length;
+    if (buffer_ptr)
     {
-        while (nBufLen > nPackLen)
+        while (buffered_length > packet_length)
         {
-            nBufLen -= nPackLen;
-            pBuffer += nPackLen;
-            int* pData = (int*)pBuffer;
+            buffered_length -= packet_length;
+            buffer_ptr += packet_length;
+            int* data_ptr = (int*)buffer_ptr;
             // 海外云有丢包现象，导致解析到下面的包，需要断开
-            if (pData[0] != MAGIC_NUMBER || (pData[1] < PACK_TYPE_AUTH_SERVER || pData[1] > PACK_TYPE_UNKNOW) || pData[2] < 0)
+            if (data_ptr[0] != lfrp_magic_number || (data_ptr[1] < packet_type_auth_server || data_ptr[1] > packet_type_unknown) || data_ptr[2] < 0)
             {
                 return -1;
             }
-            nPackLen = pData[2];    // 这个函数这里肯定有足够的头了，直接取
+            packet_length = data_ptr[2];    // 这个函数这里肯定有足够的头了，直接取
         }
     }
     return 0;
 }
 
-int CheckConnected(SOCKET& sockCon)
+int check_connected(socket_handle& connecting_socket)
 {
 #ifdef _WIN32
     unsigned long mode = 0;
-    int iRet = ioctlsocket(sockCon, FIONBIO, &mode);
+    int operation_result = ioctlsocket(connecting_socket, FIONBIO, &mode);
 #else
-    int iRet = fcntl(sockCon, F_SETFL, (fcntl(sockCon, F_GETFL, 0) & ~O_NONBLOCK));
+    int operation_result = fcntl(connecting_socket, F_SETFL, (fcntl(connecting_socket, F_GETFL, 0) & ~O_NONBLOCK));
 #endif
-    if (iRet != NO_ERROR)
+    if (operation_result != socket_no_error)
     {
-        PRINT_ERROR("%s %s,%d: connect socket %s:%d ioctlsocket error %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, iRet);
+        lfrp_print_error("%s %s,%d: connect socket %s:%d ioctlsocket error %d\n", get_current_time_string(), __FUNCTION__, __LINE__, operation_result);
     }
 
     timeval timeval = { 0 };
     timeval.tv_sec = 0;
     timeval.tv_usec = 3 * 1000 * 1000;
 
-    fd_set Write, Err;
-    FD_ZERO(&Write);
-    FD_ZERO(&Err);
-    FD_SET(sockCon, &Write);
-    FD_SET(sockCon, &Err);
+    fd_set write_fds, error_fds;
+    FD_ZERO(&write_fds);
+    FD_ZERO(&error_fds);
+    FD_SET(connecting_socket, &write_fds);
+    FD_SET(connecting_socket, &error_fds);
 
-    select(sockCon + 1, NULL, &Write, &Err, &timeval);
-    if (FD_ISSET(sockCon, &Write))
+    select(connecting_socket + 1, NULL, &write_fds, &error_fds, &timeval);
+    if (FD_ISSET(connecting_socket, &write_fds))
     {
         return 0;
     }
     else
     {
 #ifdef _WIN32
-        closesocket(sockCon);
+        closesocket(connecting_socket);
 #else
-        close(sockCon);
+        close(connecting_socket);
 #endif
-        sockCon = INVALID_SOCKET;
+        connecting_socket = invalid_socket;
         return -3;
     }
 }
 
-int PreConnectSocket(SOCKET& sockCon, const char* pIPAddress, int nPort)
+int pre_connect_socket(socket_handle& connecting_socket, const char* ip_address, int port)
 {
     //创建套接字
-    sockCon = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (sockCon == INVALID_SOCKET)
+    connecting_socket = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (connecting_socket == invalid_socket)
     {
         return -2;
     }
 
 #ifdef _WIN32
-    int TimeOut = 2 * 1000;			//设置发送超时2秒
-    if (::setsockopt(sockCon, SOL_SOCKET, SO_SNDTIMEO, (char*)&TimeOut, sizeof(TimeOut)) == SOCKET_ERROR)
+    int socket_timeout = 2 * 1000;			//设置发送超时2秒
+    if (::setsockopt(connecting_socket, SOL_SOCKET, SO_SNDTIMEO, (char*)&socket_timeout, sizeof(socket_timeout)) == socket_error)
     {
-        PRINT_ERROR("%s %s,%d: connect socket %s:%d setopt SendTimeout %d error\n", GetCurTimeStr(), __FUNCTION__, __LINE__, pIPAddress, nPort, TimeOut);
+        lfrp_print_error("%s %s,%d: connect socket %s:%d setopt SendTimeout %d error\n", get_current_time_string(), __FUNCTION__, __LINE__, ip_address, port, socket_timeout);
     }
 
-    TimeOut = 2 * 1000;			//设置接收超时2秒
-    if (::setsockopt(sockCon, SOL_SOCKET, SO_RCVTIMEO, (char*)&TimeOut, sizeof(TimeOut)) == SOCKET_ERROR)
+    socket_timeout = 2 * 1000;			//设置接收超时2秒
+    if (::setsockopt(connecting_socket, SOL_SOCKET, SO_RCVTIMEO, (char*)&socket_timeout, sizeof(socket_timeout)) == socket_error)
     {
-        PRINT_ERROR("%s %s,%d: connect socket %s:%d setopt RecvTimeout %d error\n", GetCurTimeStr(), __FUNCTION__, __LINE__, pIPAddress, nPort, TimeOut);
+        lfrp_print_error("%s %s,%d: connect socket %s:%d setopt RecvTimeout %d error\n", get_current_time_string(), __FUNCTION__, __LINE__, ip_address, port, socket_timeout);
     }
 #else
-    timeval timevalSendRecv = { 3, 0 };
-    if (::setsockopt(sockCon, SOL_SOCKET, SO_SNDTIMEO, (char*)&timevalSendRecv, sizeof(timevalSendRecv)) == SOCKET_ERROR)
+    timeval timeval_send_recv = { 3, 0 };
+    if (::setsockopt(connecting_socket, SOL_SOCKET, SO_SNDTIMEO, (char*)&timeval_send_recv, sizeof(timeval_send_recv)) == socket_error)
     {
-        PRINT_ERROR("%s %s,%d: connect socket %s:%d setopt SendTimeout %d error\n", GetCurTimeStr(), __FUNCTION__, __LINE__, pIPAddress, nPort, 3);
+        lfrp_print_error("%s %s,%d: connect socket %s:%d setopt SendTimeout %d error\n", get_current_time_string(), __FUNCTION__, __LINE__, ip_address, port, 3);
     }
-    if (::setsockopt(sockCon, SOL_SOCKET, SO_RCVTIMEO, (char*)&timevalSendRecv, sizeof(timevalSendRecv)) == SOCKET_ERROR)
+    if (::setsockopt(connecting_socket, SOL_SOCKET, SO_RCVTIMEO, (char*)&timeval_send_recv, sizeof(timeval_send_recv)) == socket_error)
     {
-        PRINT_ERROR("%s %s,%d: connect socket %s:%d setopt RecvTimeout %d error\n", GetCurTimeStr(), __FUNCTION__, __LINE__, pIPAddress, nPort, 3);
+        lfrp_print_error("%s %s,%d: connect socket %s:%d setopt RecvTimeout %d error\n", get_current_time_string(), __FUNCTION__, __LINE__, ip_address, port, 3);
     }
 #endif
 
     // 设置TCP的NoDelay，避免小包延迟
     int enable = 1;
-    if (setsockopt(sockCon, IPPROTO_TCP, TCP_NODELAY, (char*)&enable, sizeof(enable)) == SOCKET_ERROR)
+    if (setsockopt(connecting_socket, IPPROTO_TCP, TCP_NODELAY, (char*)&enable, sizeof(enable)) == socket_error)
     {
-        PRINT_ERROR("%s %s,%d: connect socket %s:%d setopt TCP_NODELAY error\n", GetCurTimeStr(), __FUNCTION__, __LINE__, pIPAddress, nPort);
+        lfrp_print_error("%s %s,%d: connect socket %s:%d setopt TCP_NODELAY error\n", get_current_time_string(), __FUNCTION__, __LINE__, ip_address, port);
     }
 
     return 0;
 }
-int ProcssConnectSocket(SOCKET& sockCon, const char* pIPAddress, int nPort)
+int process_connect_socket(socket_handle& connecting_socket, const char* ip_address, int port)
 {
-    sockaddr_in addrSrv;
+    sockaddr_in addr_srv;
 #ifdef _WIN32
-    addrSrv.sin_addr.S_un.S_addr = inet_addr(pIPAddress);
+    addr_srv.sin_addr.S_un.S_addr = inet_addr(ip_address);
 #else
-    addrSrv.sin_addr.s_addr = inet_addr(pIPAddress);
+    addr_srv.sin_addr.s_addr = inet_addr(ip_address);
 #endif
-    addrSrv.sin_family = AF_INET;
-    addrSrv.sin_port = htons(nPort);
+    addr_srv.sin_family = AF_INET;
+    addr_srv.sin_port = htons(port);
 
     /* 非阻塞式连接 */
 #ifdef _WIN32
     unsigned long mode = 1;
-    int iRet = ioctlsocket(sockCon, FIONBIO, &mode);
+    int operation_result = ioctlsocket(connecting_socket, FIONBIO, &mode);
 #else
     int flags;
-    flags = fcntl(sockCon, F_GETFL, NULL);
-    int iRet = fcntl(sockCon, F_SETFL, flags | O_NONBLOCK);
+    flags = fcntl(connecting_socket, F_GETFL, NULL);
+    int operation_result = fcntl(connecting_socket, F_SETFL, flags | O_NONBLOCK);
 #endif
-    if (iRet != NO_ERROR)
+    if (operation_result != socket_no_error)
     {
-        PRINT_ERROR("%s %s,%d: connect socket %s:%d ioctlsocket error %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, pIPAddress, nPort, iRet);
+        lfrp_print_error("%s %s,%d: connect socket %s:%d ioctlsocket error %d\n", get_current_time_string(), __FUNCTION__, __LINE__, ip_address, port, operation_result);
     }
 
-    int conn_ret = connect(sockCon, (sockaddr*)&addrSrv, sizeof(sockaddr));
+    int conn_ret = connect(connecting_socket, (sockaddr*)&addr_srv, sizeof(sockaddr));
     return conn_ret;
 }
 
-int ConnectSocket(SOCKET& sockCon, const char* pIPAddress, int nPort)
+int connect_socket(socket_handle& connecting_socket, const char* ip_address, int port)
 {
-    if (PreConnectSocket(sockCon, pIPAddress, nPort) < 0)
+    if (pre_connect_socket(connecting_socket, ip_address, port) < 0)
     {
         return 0;
     }
     
-    int conn_ret = ProcssConnectSocket(sockCon, pIPAddress, nPort);
-#ifdef USE_EPOLL
+    int conn_ret = process_connect_socket(connecting_socket, ip_address, port);
+#ifdef lfrp_use_epoll
     return conn_ret;
 #else
-    return CheckConnected(sockCon);
+    return check_connected(connecting_socket);
 #endif
 }
 
-int InitSocket()
+int init_socket()
 {
 #ifdef _WIN32
-    int nStartup = 0;
-    WSADATA wsaData;
-    if (0 != (nStartup = WSAStartup(MAKEWORD(2, 2), &wsaData)))
+    int startup_result = 0;
+    WSADATA wsa_data;
+    if (0 != (startup_result = WSAStartup(MAKEWORD(2, 2), &wsa_data)))
     {
-        WSASetLastError(nStartup); //WSAStartup不会自动设置错误代码
-        Print_ErrCode("WSAStartup()");
+        WSASetLastError(startup_result); //WSAStartup不会自动设置错误代码
+        lfrp_print_socket_error("WSAStartup()");
         return -1;
     }
-#elif defined(USE_EPOLL)
+#elif defined(lfrp_use_epoll)
     // 初始化epoll相关
-    EpollInit();
+    epoll_init();
 #endif
 
     return 0;
 }
 
-int ListenSocket(SOCKET& sockListen, const char* pIPAddress, int nPort)
+int listen_socket(socket_handle& listening_socket, const char* ip_address, int port)
 {
-    struct sockaddr_in clientService;
-    sockListen = INVALID_SOCKET;
-    int nRet = 0;
+    struct sockaddr_in client_service;
+    listening_socket = invalid_socket;
+    int result = 0;
 
-    clientService.sin_family = AF_INET;
-    //clientService.sin_addr.s_addr = inet_addr(pIPAddress);
-    clientService.sin_addr.s_addr = htonl(INADDR_ANY);  // 通道服务不限制
-    clientService.sin_port = htons(nPort);
-    if (INVALID_SOCKET ==
-        (sockListen = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP))
+    client_service.sin_family = AF_INET;
+    //client_service.sin_addr.s_addr = inet_addr(ip_address);
+    client_service.sin_addr.s_addr = htonl(INADDR_ANY);  // 通道服务不限制
+    client_service.sin_port = htons(port);
+    if (invalid_socket ==
+        (listening_socket = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP))
         )
     {
-        Print_ErrCode("socket()");
+        lfrp_print_socket_error("socket()");
         return -1;
     }
 
     // 端口释放后立即就可以被再次使用。
     int opt = 1;
-    setsockopt(sockListen, SOL_SOCKET, SO_REUSEADDR, (char*)&opt, sizeof(opt));
+    setsockopt(listening_socket, SOL_SOCKET, SO_REUSEADDR, (char*)&opt, sizeof(opt));
 
 #ifdef _WIN32
     u_long type = 1;
-    ioctlsocket(sockListen, FIONBIO, &type);
+    ioctlsocket(listening_socket, FIONBIO, &type);
 #else
-    fcntl(sockListen, F_SETFL, O_NONBLOCK);
+    fcntl(listening_socket, F_SETFL, O_NONBLOCK);
 #endif
-    if (SOCKET_ERROR == bind(sockListen,
-        (sockaddr*)&clientService,
-        sizeof(clientService)
+    if (socket_error == bind(listening_socket,
+        (sockaddr*)&client_service,
+        sizeof(client_service)
     ))
     {
-        Print_ErrCode("bind()");
+        lfrp_print_socket_error("bind()");
 #ifdef _WIN32
-        closesocket(sockListen);
+        closesocket(listening_socket);
 #else
-        close(sockListen);
+        close(listening_socket);
 #endif
         return -1;
     }
-    if (SOCKET_ERROR == listen(sockListen, DEFAULT_BACKLOG))
+    if (socket_error == listen(listening_socket, lfrp_default_backlog))
     {
-        Print_ErrCode("listen()");
+        lfrp_print_socket_error("listen()");
 #ifdef _WIN32
-        closesocket(sockListen);
+        closesocket(listening_socket);
 #else
-        close(sockListen);
+        close(listening_socket);
 #endif
         return -1;
     }
-    printf("%s [Server]监听 %s:%d\n", GetCurTimeStr(), pIPAddress, nPort); 
+    printf("%s [Server]监听 %s:%d\n", get_current_time_string(), ip_address, port);
 
     return 0;
 }
 
-bool IsReSendSocketError(int nError)
+bool is_retryable_send_error(int error_code)
 {
 #ifdef _WIN32
-    return (nError == WSAEWOULDBLOCK);
+    return (error_code == WSAEWOULDBLOCK);
 #else
-    return (nError == EAGAIN || nError == EWOULDBLOCK || nError == EINTR);
+    return (error_code == EAGAIN || error_code == EWOULDBLOCK || error_code == EINTR);
 #endif
 }
 
-void DeleteBufItems(CVecSendBuffer& vecBuf, int nIndex)
+void delete_buffer_items(send_buffers& buffers, int index)
 {
-    CVecSendBuffer tmpBuf;
-    for (size_t i = nIndex; i < vecBuf.size(); i++)
+    send_buffers tmp_buf;
+    for (size_t i = index; i < buffers.size(); i++)
     {
-        tmpBuf.push_back(vecBuf[i]);
+        tmp_buf.push_back(buffers[i]);
     }
-    vecBuf = tmpBuf;
+    buffers = tmp_buf;
 }
 
-uint64_t GetCurMilliSecond()
+uint64_t get_current_milliseconds()
 {
 #ifdef _WIN32
     return (uint64_t)GetTickCount();
 #else
     struct timeval tm;
-    float timeuse;
+    float time_used;
     gettimeofday(&tm, NULL);
     return (uint64_t)tm.tv_sec * 1000 + tm.tv_usec / 1000;
 #endif
 }
 
-unsigned int GetCurSecond()
+unsigned int get_current_seconds()
 {
 #ifdef _WIN32
     return (unsigned int)GetTickCount() / 1000;
 #else
     struct timeval tm;
-    float timeuse;
+    float time_used;
     gettimeofday(&tm, NULL);
     return tm.tv_sec;
 #endif
 }
 
 // 此函数务必单线程使用，里面使用了静态变量
-const char* GetCurTimeStr()
+const char* get_current_time_string()
 {
     // 获取当前系统时间
-    time_t currentTime = time(nullptr);
+    time_t current_time = time(nullptr);
 
     // 将时间转换为本地时间
-    tm* localTime = localtime(&currentTime);
+    tm* local_time = localtime(&current_time);
 
     // 使用 std::strftime 函数将时间格式化为字符串
-    static char timeString[100];
-    strftime(timeString, sizeof(timeString), "%Y-%m-%d %H:%M:%S", localTime);
+    static char time_string[100];
+    strftime(time_string, sizeof(time_string), "%Y-%m-%d %H:%M:%S", local_time);
 
-    return timeString;
+    return time_string;
 }
 
-FILE* pFile = nullptr;
-std::mutex mtxLogFile;
-void InitLog(const char* file)
+FILE* log_file = nullptr;
+std::mutex mtx_log_file;
+void init_log(const char* file)
 {
-    pFile = fopen(file, "wa+");
+    log_file = fopen(file, "wa+");
 }
 
-void PrintToFile(const char* format, ...)
+void print_to_file(const char* format, ...)
 {
-    if (pFile)
+    if (log_file)
     {
-#define LOG_BUFFER_SIZE 10 * 1024
-        char ay[LOG_BUFFER_SIZE] = { 0 };
+#define lfrp_log_buffer_size 10 * 1024
+        char ay[lfrp_log_buffer_size] = { 0 };
         va_list va;
         va_start(va, format);
-        vsnprintf(ay, LOG_BUFFER_SIZE, format, va);
+        vsnprintf(ay, lfrp_log_buffer_size, format, va);
         //vsprintf(ay, format, va);
         //vsprintf(format, va);
         va_end(va);
-        int nLen = strlen(ay);
-        std::unique_lock<std::mutex> lock(mtxLogFile);
-        fwrite(ay, sizeof(char), nLen, pFile);
-        fflush(pFile);
+        int byte_length = strlen(ay);
+        std::unique_lock<std::mutex> lock(mtx_log_file);
+        fwrite(ay, sizeof(char), byte_length, log_file);
+        fflush(log_file);
     }
 }
 
-static std::string sSection;
-static std::string sRecordFilePre;
-void InitSection(const char* section)
+static std::string record_section;
+static std::string record_file_prefix;
+void init_section(const char* section)
 {
     if (section)
     {
-        sSection = section;
+        record_section = section;
     }
 }
 
 // 
-void RecordSocketData(RecordTypeEnum nType, int nSocket, char* pData, int nLen)
+void record_socket_data(record_type type_code, int socket_number, char* data_ptr, int byte_length)
 {
-#ifndef RECORD_SOCKET_DATA
+#ifndef lfrp_record_socket_data
     return;
 #endif
 
-    std::string sFile = "./" + sSection;
-    //sFile += nType == 0 ? "_recv_" : "_send_";
-    switch (nType)
+    std::string record_file_name = "./" + record_section;
+    //record_file_name += type_code == 0 ? "_recv_" : "_send_";
+    switch (type_code)
     {
-    case RECORD_TYPE_TUN_RECV:
-        sFile += "_tun_recv_";
+    case record_type_tun_recv:
+        record_file_name += "_tun_recv_";
         break;
-    case RECORD_TYPE_TUN_SEND:
-        sFile += "_tun_send_";
+    case record_type_tun_send:
+        record_file_name += "_tun_send_";
         break;
-    case RECORD_TYPE_BUS_RECV:
-        sFile += "_bus_recv_";
+    case record_type_bus_recv:
+        record_file_name += "_bus_recv_";
         break;
-    case RECORD_TYPE_BUS_SEND:
-        sFile += "_bus_send_";
+    case record_type_bus_send:
+        record_file_name += "_bus_send_";
         break;
-    case RECORD_TYPE_STUN_RECV:
-        sFile += "_server_tunnel_recv_";
+    case record_type_stun_recv:
+        record_file_name += "_server_tunnel_recv_";
         break;
-    case RECORD_TYPE_STUN_SEND:
-        sFile += "_server_tunnel_send_";
+    case record_type_stun_send:
+        record_file_name += "_server_tunnel_send_";
         break;
-    case RECORD_TYPE_CTUN_RECV:
-        sFile += "_client_tunnel_recv_";
+    case record_type_ctun_recv:
+        record_file_name += "_client_tunnel_recv_";
         break;
-    case RECORD_TYPE_CTUN_SEND:
-        sFile += "_client_tunnel_send_";
+    case record_type_ctun_send:
+        record_file_name += "_client_tunnel_send_";
         break;
-    case RECORD_TYPE_UNKNOW:
+    case record_type_unknown:
         return;
         break;
     default:
@@ -1158,15 +1158,15 @@ void RecordSocketData(RecordTypeEnum nType, int nSocket, char* pData, int nLen)
     }
     
     char buffer[256] = { 0 };
-    sprintf(buffer, "%d", nSocket);
-    sFile += buffer;
-    FILE* pFile = fopen(sFile.c_str(), "a+");
-    fwrite(pData, sizeof(char), nLen, pFile);
-    fflush(pFile);
-    fclose(pFile);
+    sprintf(buffer, "%d", socket_number);
+    record_file_name += buffer;
+    FILE* log_file = fopen(record_file_name.c_str(), "a+");
+    fwrite(data_ptr, sizeof(char), byte_length, log_file);
+    fflush(log_file);
+    fclose(log_file);
 }
 
-std::vector<std::string> stringSplit(const std::string& str, char delim) 
+std::vector<std::string> split_string(const std::string& str, char delim)
 {
     std::size_t previous = 0;
     std::size_t current = str.find(delim);
@@ -1184,12 +1184,12 @@ std::vector<std::string> stringSplit(const std::string& str, char delim)
     return elems;
 }
 
-std::vector<int> TransStrToInt(std::vector<std::string>& vecStr)
+std::vector<int> strings_to_integers(std::vector<std::string>& strings)
 {
-    std::vector<int> vecInt;
-    for (int i = 0; i < vecStr.size(); i++)
+    std::vector<int> integers;
+    for (int i = 0; i < strings.size(); i++)
     {
-        vecInt.push_back(atoi(vecStr[i].c_str()));
+        integers.push_back(atoi(strings[i].c_str()));
     }
-    return vecInt;
+    return integers;
 }

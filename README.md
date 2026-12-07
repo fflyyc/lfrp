@@ -10,9 +10,9 @@ lfrp is light fast reverse proxy that allows you to expose a local server locate
    2. performance optimization: memory pool, switch AES library...
 
 # Manual
-1. lfrp_tunnel -p ListenPort -k AESKey
-2. lfrp_server -th lfrp_tunnel_ip -tp lfrp_tunnel_port -sh BusinessServer_ip -sp BusinessServer_port -k AESKey
-3. lfrp_client -th lfrp_tunnel_ip -tp lfrp_tunnel_port -sp LocalListen_port -k AESKey
+1. lfrp_tunnel -p listen_port -k aes_key
+2. lfrp_server -th lfrp_tunnel_ip -tp lfrp_tunnel_port -sh business_server_ip -sp business_server_port -k aes_key
+3. lfrp_client -th lfrp_tunnel_ip -tp lfrp_tunnel_port -sp local_listen_port -k aes_key
 
 # Example Usage
 Compare the architecture diagram below，when: 
@@ -30,8 +30,8 @@ The startup commands of all programs are as follows：
 
 # Notice
 1. For personal use, it is recommended to use select mode. This branch default use epoll mode in linux, if change to select mode:
-* uncomment #define USE_EPOLL in global_epoll.h,
-* change "#elif 1/*defined(USE_EPOLL)*/" in the header of echo_server.cpp and echo_client.cpp to "#elif 0/*defined(USE_EPOLL)*/".
+* comment out `#define lfrp_use_epoll` in `global_epoll.h`,
+* change "#elif 1/*defined(lfrp_use_epoll)*/" in the header of echo_server.cpp and echo_client.cpp to "#elif 0/*defined(lfrp_use_epoll)*/".
 2. In epoll mode, service number is used for load banlance, and all lfrp_client programs or lfrp_server can't use the same service number.
 3. In epoll mode, log files use the executable name, such as lfrp_client.txt.
 

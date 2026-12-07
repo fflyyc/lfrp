@@ -14,524 +14,524 @@
 #pragma comment(lib,"ws2_32.lib")
 
 // 本地服务信息
-std::string strSvr = "127.0.0.1";
-int nSvrPort = 12345;
+std::string server_host = "127.0.0.1";
+int server_port = 12345;
 // 通道服务信息
-std::string strTun = "127.0.0.1";
-int nTunPort = 6868;
+std::string tunnel_host = "127.0.0.1";
+int tunnel_port = 6868;
 // Business服务编号
-int nServiceNumber = 1;
+int service_number = 1;
 // AES key
-std::string strAesKey = "asdf1234567890";
+std::string aes_key = "asdf1234567890";
 
 // 客户侧连接失败，需要通知服务侧清掉这条连接
-void DoBusSocketErr(CLfrpSocket* pSocket, CLfrpSocket* pTunSocket)
+void do_bus_socket_err(lfrp_socket* socket_state, lfrp_socket* tunnel_socket)
 {
-    CSendBuffer buf;
-    int nSeq = GetNextSeq(SEQ_CLIENT, pSocket->sock);
-    RemoveSeqKey(pSocket->sock);
-    MakeDataEndPack(buf, pSocket->nSocketID, nSeq);
-    if (pTunSocket && pTunSocket->sock != INVALID_SOCKET)
+    send_buffer buf;
+    int sequence = get_next_sequence(seq_client, socket_state->sock);
+    remove_sequence_key(socket_state->sock);
+    make_data_end_packet(buf, socket_state->socket_id, sequence);
+    if (tunnel_socket && tunnel_socket->sock != invalid_socket)
     {
-        pTunSocket->vecSendBuf.push_back(buf);
-        pTunSocket->Op = OP_WRITE;
+        tunnel_socket->send_queue.push_back(buf);
+        tunnel_socket->event_flags = lfrp_op_write;
     }
 }
 
-int ProcessRead(CLfrpSocket* pTunSocket, CSocketMap& mapLocalSvr, fd_set& fdRead)
+int process_read(lfrp_socket* tunnel_socket, socket_map& map_local_svr, fd_set& read_fd_set)
 {
-    int nFunRet = 0;
-    if (FD_ISSET(pTunSocket->sock, &fdRead))
+    int handler_result = 0;
+    if (FD_ISSET(tunnel_socket->sock, &read_fd_set))
     {
-        int nRet = LfrpRecv(pTunSocket, RECORD_TYPE_TUN_RECV);
-        if (nRet <= 0)
+        int result = lfrp_recv(tunnel_socket, record_type_tun_recv);
+        if (result <= 0)
         {
-            PRINT_ERROR("%s Cli %s,%d: Tun SocketID %d disconnect because read err %d wsaerr %x\n", GetCurTimeStr(), __FUNCTION__, __LINE__, pTunSocket->sock, nRet, WSAGetLastError());
-            CloseLfrpSocket(pTunSocket);
+            lfrp_print_error("%s Cli %s,%d: Tun SocketID %d disconnect because read err %d wsaerr %x\n", get_current_time_string(), __FUNCTION__, __LINE__, tunnel_socket->sock, result, get_last_socket_error());
+            close_lfrp_socket(tunnel_socket);
             // 通道关闭，所有客户侧连接清掉
-            for (CSocketMap::iterator iter = mapLocalSvr.begin(); iter != mapLocalSvr.end(); iter++)
+            for (socket_map::iterator iter = map_local_svr.begin(); iter != map_local_svr.end(); iter++)
             {
-                if (iter->second->sock != INVALID_SOCKET)
+                if (iter->second->sock != invalid_socket)
                 {
-                    PRINT_ERROR("%s Svr %s,%d: Svr SocketID %d disconnect because tun socket disconnect\n", GetCurTimeStr(), __FUNCTION__, __LINE__, iter->second->sock);
-                    CloseLfrpSocket(iter->second);
+                    lfrp_print_error("%s Svr %s,%d: Svr SocketID %d disconnect because tun socket disconnect\n", get_current_time_string(), __FUNCTION__, __LINE__, iter->second->sock);
+                    close_lfrp_socket(iter->second);
                     delete iter->second;
                 }
             }
-            mapLocalSvr.clear();
-            nFunRet = -1;
+            map_local_svr.clear();
+            handler_result = -1;
         }
         else
         {
             // 包收完全了
-            while (pTunSocket->nBufLen >= pTunSocket->nPackLen && pTunSocket->nPackLen > 0)
+            while (tunnel_socket->buffered_length >= tunnel_socket->packet_length && tunnel_socket->packet_length > 0)
             {
-                PRINT_INFO("%s Cli %s,%d: Tun recv socketID %d pack size %d seq %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, pTunSocket->nSocketID, nRet, pTunSocket->nPackSeq);
-                if (pTunSocket->nType == PACK_TYPE_DATA_END)
+                lfrp_print_info("%s Cli %s,%d: Tun recv socketID %d pack size %d seq %d\n", get_current_time_string(), __FUNCTION__, __LINE__, tunnel_socket->socket_id, result, tunnel_socket->packet_sequence);
+                if (tunnel_socket->type_code == packet_type_data_end)
                 { // 客户端断开
-                    CSocketMap::iterator iter = mapLocalSvr.find(pTunSocket->nSocketID);
-                    if (iter != mapLocalSvr.end())
+                    socket_map::iterator iter = map_local_svr.find(tunnel_socket->socket_id);
+                    if (iter != map_local_svr.end())
                     {
-                        PRINT_ERROR("%s Svr %s,%d: Svr SocketID %d disconnect because Cli send DataEnd\n", GetCurTimeStr(), __FUNCTION__, __LINE__, iter->second->sock);
+                        lfrp_print_error("%s Svr %s,%d: Svr SocketID %d disconnect because Cli send DataEnd\n", get_current_time_string(), __FUNCTION__, __LINE__, iter->second->sock);
                         // 服务侧断开，也要同时断开业务侧连接
-                        RemoveSeqKey(iter->second->sock);  // 客户端断开，从map中删除
-                        CloseLfrpSocket(iter->second);
+                        remove_sequence_key(iter->second->sock);  // 客户端断开，从map中删除
+                        close_lfrp_socket(iter->second);
                         delete iter->second;
-                        mapLocalSvr.erase(iter);
+                        map_local_svr.erase(iter);
                     }
 
                     // 取掉结束包
-                    DropOnePack(pTunSocket);
+                    drop_one_packet(tunnel_socket);
                 }
-                else if (pTunSocket->nType > PACK_TYPE_DATA_BEG && pTunSocket->nType <= PACK_TYPE_DATA_END)
+                else if (tunnel_socket->type_code > packet_type_data_begin && tunnel_socket->type_code <= packet_type_data_end)
                 {
-                    CSocketMap::iterator iter = mapLocalSvr.find(pTunSocket->nSocketID);
-                    if (iter != mapLocalSvr.end())
+                    socket_map::iterator iter = map_local_svr.find(tunnel_socket->socket_id);
+                    if (iter != map_local_svr.end())
                     {
-                        CLfrpSocket* pSocket = iter->second;
-                        if (pSocket->sock != INVALID_SOCKET)
+                        lfrp_socket* socket_state = iter->second;
+                        if (socket_state->sock != invalid_socket)
                         {
-                            PRINT_INFO("%s Cli %s,%d: Tun send pack to Server\n", GetCurTimeStr(), __FUNCTION__, __LINE__);
-                            if (MoveSendPack(pTunSocket, pSocket))
+                            lfrp_print_info("%s Cli %s,%d: Tun send pack to Server\n", get_current_time_string(), __FUNCTION__, __LINE__);
+                            if (move_send_packet(tunnel_socket, socket_state))
                             {
-                                pSocket->Op = OP_WRITE;
+                                socket_state->event_flags = lfrp_op_write;
                             }
                         }
                     }
                     else
                     {
                         // 客户侧连接失败，需要通知服务侧清掉这条连接，此时SocketID用包里的，seq为0
-                        //DoBusSocketErr(pSocket, pTunSocket);
-                        CSendBuffer buf;
-                        MakeDataEndPack(buf, pTunSocket->nSocketID, 0);
-                        if (pTunSocket && pTunSocket->sock != INVALID_SOCKET)
+                        //do_bus_socket_err(socket_state, tunnel_socket);
+                        send_buffer buf;
+                        make_data_end_packet(buf, tunnel_socket->socket_id, 0);
+                        if (tunnel_socket && tunnel_socket->sock != invalid_socket)
                         {
-                            pTunSocket->vecSendBuf.push_back(buf);
-                            pTunSocket->Op = OP_WRITE;
+                            tunnel_socket->send_queue.push_back(buf);
+                            tunnel_socket->event_flags = lfrp_op_write;
                         }
 
                         // 没有对应端，取掉包
-                        DropOnePack(pTunSocket); 
+                        drop_one_packet(tunnel_socket);
                     }
                 }
-                else if (pTunSocket->nType == PACK_TYPE_TUN_END)
+                else if (tunnel_socket->type_code == packet_type_tunnel_end)
                 { // 服务端通道整个断开，清掉所有相关业务连接；其实server异常了，也会同步关闭vistor，不会收到这条
-                    for (CSocketMap::iterator iter = mapLocalSvr.begin(); iter != mapLocalSvr.end(); iter++)
+                    for (socket_map::iterator iter = map_local_svr.begin(); iter != map_local_svr.end(); iter++)
                     {
-                        CloseLfrpSocket(iter->second);
+                        close_lfrp_socket(iter->second);
                         delete iter->second;
                     }
-                    mapLocalSvr.clear();
+                    map_local_svr.clear();
 
                     // 取掉结束包
-                    DropOnePack(pTunSocket);
+                    drop_one_packet(tunnel_socket);
                 }
-                else if (pTunSocket->nType == PACK_TYPE_HEART_BEAT)
+                else if (tunnel_socket->type_code == packet_type_heartbeat)
                 { // 心跳包
                     // 取掉包
-                    DropOnePack(pTunSocket);
+                    drop_one_packet(tunnel_socket);
                 }
                 else
                 { // 不认识的包
-                    PRINT_ERROR("%s Svr %s,%d: receive illeage packe type %d size %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, pTunSocket->nType, pTunSocket->nPackLen);
-                    DropOnePack(pTunSocket);
+                    lfrp_print_error("%s Svr %s,%d: receive illeage packe type %d size %d\n", get_current_time_string(), __FUNCTION__, __LINE__, tunnel_socket->type_code, tunnel_socket->packet_length);
+                    drop_one_packet(tunnel_socket);
                 }
             }
         }
     }
 
-    CSocketVec vecDelSocket;
-    for (CSocketMap::iterator iter = mapLocalSvr.begin(); iter != mapLocalSvr.end(); iter++)
+    socket_vector deleted_sockets;
+    for (socket_map::iterator iter = map_local_svr.begin(); iter != map_local_svr.end(); iter++)
     {
-        CLfrpSocket* pSocket = iter->second;
-        if (pSocket->sock != INVALID_SOCKET)
+        lfrp_socket* socket_state = iter->second;
+        if (socket_state->sock != invalid_socket)
         {
-            if (FD_ISSET(pSocket->sock, &fdRead))
+            if (FD_ISSET(socket_state->sock, &read_fd_set))
             {
-                char Buffer[RECV_BUFFER_SIZE];
-                int nRet = recv(pSocket->sock, Buffer, RECV_BUFFER_SIZE, 0);
-                if (nRet == SOCKET_ERROR || nRet == 0)
+                char inline_buffer[lfrp_recv_buffer_size];
+                int result = recv(socket_state->sock, inline_buffer, lfrp_recv_buffer_size, 0);
+                if (result == socket_error || result == 0)
                 {
-                    int nLastErr = WSAGetLastError();
+                    int last_socket_error = get_last_socket_error();
                     // todo，错误码未测试
-                    //if (nRet == SOCKET_ERROR && (nLastErr == EAGAIN || nLastErr == EWOULDBLOCK || nLastErr == WSAEWOULDBLOCK || nLastErr == EINTR))
+                    //if (result == socket_error && (last_socket_error == EAGAIN || last_socket_error == EWOULDBLOCK || last_socket_error == WSAEWOULDBLOCK || last_socket_error == EINTR))
                     //{ //没有数据
                     //    continue;
                     //}
-                    PRINT_ERROR("%s Cli %s,%d: Svr SocketID %d disconnect because read err %x wsaerr %x\n", GetCurTimeStr(), __FUNCTION__, __LINE__, pSocket->sock, nRet, nLastErr);
+                    lfrp_print_error("%s Cli %s,%d: Svr SocketID %d disconnect because read err %x wsaerr %x\n", get_current_time_string(), __FUNCTION__, __LINE__, socket_state->sock, result, last_socket_error);
                     // 客户侧连接失败，需要通知服务侧清掉这条连接
-                    DoBusSocketErr(pSocket, pTunSocket);
-                    CloseLfrpSocket(pSocket);
-                    vecDelSocket.push_back(pSocket);
-                    nFunRet = -1;
+                    do_bus_socket_err(socket_state, tunnel_socket);
+                    close_lfrp_socket(socket_state);
+                    deleted_sockets.push_back(socket_state);
+                    handler_result = -1;
                 }
-                else if (nRet > 0)
+                else if (result > 0)
                 {
-                    //RecordSocketData(RECORD_TYPE_BUS_RECV, pSocket->sock, Buffer, nRet);
-                    pSocket->nLastRecvSec = GetCurSecond();
-                    int nSeq = GetNextSeq(SEQ_CLIENT, pSocket->sock);
-                    PRINT_INFO("%s Cli %s,%d: Svr socketID %d recv pack size %d seq %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, pSocket->sock, nRet, nSeq);
+                    //record_socket_data(record_type_bus_recv, socket_state->sock, Buffer, result);
+                    socket_state->last_receive_seconds = get_current_seconds();
+                    int sequence = get_next_sequence(seq_client, socket_state->sock);
+                    lfrp_print_info("%s Cli %s,%d: Svr socketID %d recv pack size %d seq %d\n", get_current_time_string(), __FUNCTION__, __LINE__, socket_state->sock, result, sequence);
 
-                    CSendBuffer buf;
-                    buf.pBuffer = new char[PACK_SIZE_DATA + nRet];
-                    buf.nLen = PACK_SIZE_DATA + nRet;
-                    int* pData = (int*)buf.pBuffer;
-                    pData[0] = MAGIC_NUMBER;
-                    pData[1] = PACK_TYPE_DATA;
-                    pData[2] = buf.nLen;
-                    pData[3] = pSocket->sock;
-                    pData[4] = nSeq;
-                    memcpy(buf.pBuffer + PACK_SIZE_DATA, Buffer, nRet);
-                    pTunSocket->vecSendBuf.push_back(buf);
-                    pTunSocket->Op = OP_WRITE;
+                    send_buffer buf;
+                    buf.buffer_ptr = new char[lfrp_pack_size_data + result];
+                    buf.byte_length = lfrp_pack_size_data + result;
+                    int* data_ptr = (int*)buf.buffer_ptr;
+                    data_ptr[0] = lfrp_magic_number;
+                    data_ptr[1] = packet_type_data;
+                    data_ptr[2] = buf.byte_length;
+                    data_ptr[3] = socket_state->sock;
+                    data_ptr[4] = sequence;
+                    memcpy(buf.buffer_ptr + lfrp_pack_size_data, inline_buffer, result);
+                    tunnel_socket->send_queue.push_back(buf);
+                    tunnel_socket->event_flags = lfrp_op_write;
                 }
             }
         }
     }
 
     //删掉无效的连接
-    for (int i = 0; i < vecDelSocket.size(); i++)
+    for (int i = 0; i < deleted_sockets.size(); i++)
     {
-        if (vecDelSocket[i])
+        if (deleted_sockets[i])
         {
-            for (CSocketMap::iterator iter = mapLocalSvr.begin(); iter != mapLocalSvr.end(); iter++)
+            for (socket_map::iterator iter = map_local_svr.begin(); iter != map_local_svr.end(); iter++)
             {
-                if (vecDelSocket[i] == iter->second)
+                if (deleted_sockets[i] == iter->second)
                 {
-                    mapLocalSvr.erase(iter);
+                    map_local_svr.erase(iter);
                     break;
                 }
             }
-            delete vecDelSocket[i];
+            delete deleted_sockets[i];
         }
     }
 
-    return nFunRet;
+    return handler_result;
 }
 
-int ProcessWrite(CLfrpSocket* pTunSocket, CSocketMap& mapSvr, fd_set& fdWrite)
+int process_write(lfrp_socket* tunnel_socket, socket_map& map_svr, fd_set& write_fd_set)
 {
-    int nFunRet = 0;
-    int nRet = 0;
-    if (pTunSocket->sock != INVALID_SOCKET && FD_ISSET(pTunSocket->sock, &fdWrite))
+    int handler_result = 0;
+    int result = 0;
+    if (tunnel_socket->sock != invalid_socket && FD_ISSET(tunnel_socket->sock, &write_fd_set))
     {
-        if (pTunSocket->Op == OP_WRITE)
+        if (tunnel_socket->event_flags == lfrp_op_write)
         {
-            for (int i = 0; i < pTunSocket->vecSendBuf.size(); i++)
+            for (int i = 0; i < tunnel_socket->send_queue.size(); i++)
             {
-                CSendBuffer& buf = pTunSocket->vecSendBuf[i];
+                send_buffer& buf = tunnel_socket->send_queue[i];
 
-                int nType, nPakLen, nSocketID, nSeq;
-                GetInfoFromBuf(buf, nType, nPakLen, nSocketID, nSeq);
-                PRINT_INFO("%s Cli %s,%d: Tun send socketID %d pack to TunServer size %d seq %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, nSocketID, buf.nLen, nSeq);
+                int type_code, payload_packet_length, socket_id, sequence;
+                get_info_from_buffer(buf, type_code, payload_packet_length, socket_id, sequence);
+                lfrp_print_info("%s Cli %s,%d: Tun send socketID %d pack to TunServer size %d seq %d\n", get_current_time_string(), __FUNCTION__, __LINE__, socket_id, buf.byte_length, sequence);
 
                 // 发送前加密
-                char* pSendBuffer = buf.pBuffer;
-                int nSendLen = buf.nLen;
-#ifdef USE_AES
-                CAES cAes;
-                pSendBuffer = (char*)cAes.Encrypt(buf.pBuffer, buf.nLen, nSendLen, true);
+                char* send_buffer_ptr = buf.buffer_ptr;
+                int send_length = buf.byte_length;
+#ifdef lfrp_use_aes
+                aes_cipher cipher;
+                send_buffer_ptr = (char*)cipher.encrypt(buf.buffer_ptr, buf.byte_length, send_length, true);
 #endif
 
                 //开始send
-                //nRet = send(pTunSocket->sock, pSendBuffer, nSendLen, LFRP_SEND_FLAGS);
-                int nSendIndex = 0;
-                nRet = send(pTunSocket->sock, pSendBuffer + nSendIndex, nSendLen - nSendIndex, LFRP_SEND_FLAGS);
-                while ((nRet > 0 && nRet < nSendLen - nSendIndex) || (nRet == SOCKET_ERROR && IsReSendSocketError(WSAGetLastError())))
+                //result = send(tunnel_socket->sock, send_buffer_ptr, send_length, lfrp_send_flags);
+                int send_offset = 0;
+                result = send(tunnel_socket->sock, send_buffer_ptr + send_offset, send_length - send_offset, lfrp_send_flags);
+                while ((result > 0 && result < send_length - send_offset) || (result == socket_error && is_retryable_send_error(get_last_socket_error())))
                 { // 缓冲区堵塞等一下重发
-                    if (nRet > 0 && nRet < nSendLen - nSendIndex)
+                    if (result > 0 && result < send_length - send_offset)
                     {
-                        PRINT_ERROR("%s Cli %s,%d: send to Tun err size %d send %d wsaerr WSAEWOULDBLOCK\n", GetCurTimeStr(), __FUNCTION__, __LINE__, nSendLen, nRet);
-                        nSendIndex += nRet;
+                        lfrp_print_error("%s Cli %s,%d: send to Tun err size %d send %d wsaerr WSAEWOULDBLOCK\n", get_current_time_string(), __FUNCTION__, __LINE__, send_length, result);
+                        send_offset += result;
                     }
-                    else if (nRet == SOCKET_ERROR && IsReSendSocketError(WSAGetLastError()))
+                    else if (result == socket_error && is_retryable_send_error(get_last_socket_error()))
                     {
-                        PRINT_ERROR("%s Cli %s,%d: send to Tun err size %d wsaerr WSAEWOULDBLOCK\n", GetCurTimeStr(), __FUNCTION__, __LINE__, nSendLen);
-                        Sleep(1);
+                        lfrp_print_error("%s Cli %s,%d: send to Tun err size %d wsaerr WSAEWOULDBLOCK\n", get_current_time_string(), __FUNCTION__, __LINE__, send_length);
+                        lfrp_sleep(1);
                     }
-                    nRet = send(pTunSocket->sock, pSendBuffer + nSendIndex, nSendLen - nSendIndex, LFRP_SEND_FLAGS);
+                    result = send(tunnel_socket->sock, send_buffer_ptr + send_offset, send_length - send_offset, lfrp_send_flags);
                 }
-                //RecordSocketData(RECORD_TYPE_TUN_SEND, pTunSocket->sock, pSendBuffer, nSendLen);
-#ifdef USE_AES
-                delete[] pSendBuffer;
+                //record_socket_data(record_type_tun_send, tunnel_socket->sock, send_buffer_ptr, send_length);
+#ifdef lfrp_use_aes
+                delete[] send_buffer_ptr;
 #endif
-                delete[] buf.pBuffer;
-                buf.pBuffer = nullptr;
-                buf.nLen = 0;
-                //事实上，这里可能会有nRet小于bufLen的情况
-                if (nRet == SOCKET_ERROR || nRet == 0)
+                delete[] buf.buffer_ptr;
+                buf.buffer_ptr = nullptr;
+                buf.byte_length = 0;
+                //事实上，这里可能会有result小于buffer_length的情况
+                if (result == socket_error || result == 0)
                 {
-                    PRINT_ERROR("%s Cli %s,%d: Tun SocketID %d disconnect because send err %x\n", GetCurTimeStr(), __FUNCTION__, __LINE__, pTunSocket->sock, nRet);
+                    lfrp_print_error("%s Cli %s,%d: Tun SocketID %d disconnect because send err %x\n", get_current_time_string(), __FUNCTION__, __LINE__, tunnel_socket->sock, result);
                     // Server关闭了
-                    CloseLfrpSocket(pTunSocket);
+                    close_lfrp_socket(tunnel_socket);
                     // 通道关闭，所有客户侧连接清掉
-                    for (CSocketMap::iterator iter = mapSvr.begin(); iter != mapSvr.end(); iter++)
+                    for (socket_map::iterator iter = map_svr.begin(); iter != map_svr.end(); iter++)
                     {
-                        if (iter->second->sock != INVALID_SOCKET)
+                        if (iter->second->sock != invalid_socket)
                         {
-                            PRINT_ERROR("%s Cli %s,%d: Svr SocketID %d disconnect because tun socket disconnect\n", GetCurTimeStr(), __FUNCTION__, __LINE__, iter->second->sock);
-                            CloseLfrpSocket(iter->second);
+                            lfrp_print_error("%s Cli %s,%d: Svr SocketID %d disconnect because tun socket disconnect\n", get_current_time_string(), __FUNCTION__, __LINE__, iter->second->sock);
+                            close_lfrp_socket(iter->second);
                             delete iter->second;
                         }
                     }
-                    mapSvr.clear();
-                    nFunRet = -1;
+                    map_svr.clear();
+                    handler_result = -1;
                     break; // socket异常不发剩余数据
                 }
             }
-            pTunSocket->vecSendBuf.clear();
-            pTunSocket->Op = OP_READ;
+            tunnel_socket->send_queue.clear();
+            tunnel_socket->event_flags = lfrp_op_read;
         }
     }
 
-    CSocketVec vecDelSocket;
-    for (CSocketMap::iterator iter = mapSvr.begin(); iter != mapSvr.end(); iter++)
+    socket_vector deleted_sockets;
+    for (socket_map::iterator iter = map_svr.begin(); iter != map_svr.end(); iter++)
     {
-        CLfrpSocket* pSocket = iter->second;
-        if (pSocket->sock != INVALID_SOCKET)
+        lfrp_socket* socket_state = iter->second;
+        if (socket_state->sock != invalid_socket)
         {
-            if (pSocket->Op == OP_WRITE)
+            if (socket_state->event_flags == lfrp_op_write)
             {
-                for (int i = 0; i < pSocket->vecSendBuf.size(); i++)
+                for (int i = 0; i < socket_state->send_queue.size(); i++)
                 {
-                    CSendBuffer& buf = pSocket->vecSendBuf[i];
-                    if (buf.nLen > PACK_SIZE_DATA)
+                    send_buffer& buf = socket_state->send_queue[i];
+                    if (buf.byte_length > lfrp_pack_size_data)
                     {
-                        int nType, nPakLen, nSocketID, nSeq;
-                        GetInfoFromBuf(buf, nType, nPakLen, nSocketID, nSeq);
-                        PRINT_INFO("%s Cli %s,%d: Svr send socketID %d pack to User size %d seq %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, nSocketID, buf.nLen - PACK_SIZE_DATA, nSeq);
+                        int type_code, payload_packet_length, socket_id, sequence;
+                        get_info_from_buffer(buf, type_code, payload_packet_length, socket_id, sequence);
+                        lfrp_print_info("%s Cli %s,%d: Svr send socketID %d pack to User size %d seq %d\n", get_current_time_string(), __FUNCTION__, __LINE__, socket_id, buf.byte_length - lfrp_pack_size_data, sequence);
 
                         //开始send
-                        //nRet = send(pSocket->sock, buf.pBuffer + PACK_SIZE_DATA, buf.nLen - PACK_SIZE_DATA, LFRP_SEND_FLAGS);
-                        int nSendIndex = 0;
-                        nRet = send(pSocket->sock, buf.pBuffer + PACK_SIZE_DATA + nSendIndex, buf.nLen - PACK_SIZE_DATA - nSendIndex, LFRP_SEND_FLAGS);
-                        while ((nRet > 0 && nRet < buf.nLen - PACK_SIZE_DATA - nSendIndex) || (nRet == SOCKET_ERROR && IsReSendSocketError(WSAGetLastError())))
+                        //result = send(socket_state->sock, buf.buffer_ptr + lfrp_pack_size_data, buf.byte_length - lfrp_pack_size_data, lfrp_send_flags);
+                        int send_offset = 0;
+                        result = send(socket_state->sock, buf.buffer_ptr + lfrp_pack_size_data + send_offset, buf.byte_length - lfrp_pack_size_data - send_offset, lfrp_send_flags);
+                        while ((result > 0 && result < buf.byte_length - lfrp_pack_size_data - send_offset) || (result == socket_error && is_retryable_send_error(get_last_socket_error())))
                         { // 缓冲区堵塞等一下重发
-                            if (nRet > 0 && nRet < buf.nLen - PACK_SIZE_DATA - nSendIndex)
+                            if (result > 0 && result < buf.byte_length - lfrp_pack_size_data - send_offset)
                             {
-                                PRINT_ERROR("%s Cli %s,%d: send to User err size %d send %d wsaerr WSAEWOULDBLOCK\n", GetCurTimeStr(), __FUNCTION__, __LINE__, buf.nLen - PACK_SIZE_DATA, nRet);
-                                nSendIndex += nRet;
+                                lfrp_print_error("%s Cli %s,%d: send to User err size %d send %d wsaerr WSAEWOULDBLOCK\n", get_current_time_string(), __FUNCTION__, __LINE__, buf.byte_length - lfrp_pack_size_data, result);
+                                send_offset += result;
                             }
-                            else if (nRet == SOCKET_ERROR && IsReSendSocketError(WSAGetLastError()))
+                            else if (result == socket_error && is_retryable_send_error(get_last_socket_error()))
                             {
-                                PRINT_ERROR("%s Cli %s,%d: send to User err size %d wsaerr WSAEWOULDBLOCK\n", GetCurTimeStr(), __FUNCTION__, __LINE__, buf.nLen - PACK_SIZE_DATA);
-                                Sleep(1);
+                                lfrp_print_error("%s Cli %s,%d: send to User err size %d wsaerr WSAEWOULDBLOCK\n", get_current_time_string(), __FUNCTION__, __LINE__, buf.byte_length - lfrp_pack_size_data);
+                                lfrp_sleep(1);
                             }
-                            nRet = send(pSocket->sock, buf.pBuffer + PACK_SIZE_DATA + nSendIndex, buf.nLen - PACK_SIZE_DATA - nSendIndex, LFRP_SEND_FLAGS);
+                            result = send(socket_state->sock, buf.buffer_ptr + lfrp_pack_size_data + send_offset, buf.byte_length - lfrp_pack_size_data - send_offset, lfrp_send_flags);
                         }
-                        //RecordSocketData(RECORD_TYPE_BUS_SEND, pSocket->sock, buf.pBuffer + PACK_SIZE_DATA, buf.nLen - PACK_SIZE_DATA);
-                        //事实上，这里可能会有nRet小于bufLen的情况
-                        if (nRet == SOCKET_ERROR || nRet == 0)
+                        //record_socket_data(record_type_bus_send, socket_state->sock, buf.buffer_ptr + lfrp_pack_size_data, buf.byte_length - lfrp_pack_size_data);
+                        //事实上，这里可能会有result小于buffer_length的情况
+                        if (result == socket_error || result == 0)
                         {
-                            PRINT_ERROR("%s Cli %s,%d: Svr SocketID %d disconnect because send err %x wsaerr %x\n", GetCurTimeStr(), __FUNCTION__, __LINE__, pSocket->sock, nRet, WSAGetLastError());
+                            lfrp_print_error("%s Cli %s,%d: Svr SocketID %d disconnect because send err %x wsaerr %x\n", get_current_time_string(), __FUNCTION__, __LINE__, socket_state->sock, result, get_last_socket_error());
                             // 客户侧连接失败，需要通知服务侧清掉这条连接
-                            DoBusSocketErr(pSocket, pTunSocket);
-                            CloseLfrpSocket(pSocket);
-                            vecDelSocket.push_back(pSocket);
-                            nFunRet = -1;
+                            do_bus_socket_err(socket_state, tunnel_socket);
+                            close_lfrp_socket(socket_state);
+                            deleted_sockets.push_back(socket_state);
+                            handler_result = -1;
                             break; // socket异常不发剩余数据
                         }
                     }
-                    delete[] buf.pBuffer;
-                    buf.pBuffer = nullptr;
-                    buf.nLen = 0;
+                    delete[] buf.buffer_ptr;
+                    buf.buffer_ptr = nullptr;
+                    buf.byte_length = 0;
                 }
-                pSocket->vecSendBuf.clear();
-                pSocket->Op = OP_READ;
+                socket_state->send_queue.clear();
+                socket_state->event_flags = lfrp_op_read;
             }
         }
     }
 
     //删掉无效的连接
-    for (int i = 0; i < vecDelSocket.size(); i++)
+    for (int i = 0; i < deleted_sockets.size(); i++)
     {
-        if (vecDelSocket[i])
+        if (deleted_sockets[i])
         {
-            for (CSocketMap::iterator iter = mapSvr.begin(); iter != mapSvr.end(); iter++)
+            for (socket_map::iterator iter = map_svr.begin(); iter != map_svr.end(); iter++)
             {
-                if (vecDelSocket[i] == iter->second)
+                if (deleted_sockets[i] == iter->second)
                 {
-                    mapSvr.erase(iter);
+                    map_svr.erase(iter);
                     break;
                 }
             }
-            delete vecDelSocket[i];
+            delete deleted_sockets[i];
         }
     }
 
-    return nFunRet;
+    return handler_result;
 }
 
-void SendTunLogin(CLfrpSocket* pTunSocket)
+void send_tun_login(lfrp_socket* tunnel_socket)
 {
-    CSendBuffer buf;
-    buf.pBuffer = new char[PACK_SIZE_AUTH];
-    buf.nLen = PACK_SIZE_AUTH;
-    int* pData = (int*)buf.pBuffer;
-    pData[0] = MAGIC_NUMBER;
-    pData[1] = PACK_TYPE_AUTH_VISTOR;
-    pData[2] = PACK_SIZE_AUTH;
-#ifdef USE_EPOLL
-    pData[3] = pTunSocket->nServiceNumber;
+    send_buffer buf;
+    buf.buffer_ptr = new char[lfrp_pack_size_auth];
+    buf.byte_length = lfrp_pack_size_auth;
+    int* data_ptr = (int*)buf.buffer_ptr;
+    data_ptr[0] = lfrp_magic_number;
+    data_ptr[1] = packet_type_auth_visitor;
+    data_ptr[2] = lfrp_pack_size_auth;
+#ifdef lfrp_use_epoll
+    data_ptr[3] = tunnel_socket->service_number;
 #else
-    pData[3] = nServiceNumber;
+    data_ptr[3] = service_number;
 #endif
-    pTunSocket->vecSendBuf.push_back(buf);
-    pTunSocket->Op = OP_WRITE;
+    tunnel_socket->send_queue.push_back(buf);
+    tunnel_socket->event_flags = lfrp_op_write;
 }
 
-void SendNewClientBegin(CLfrpSocket* pSocket, CLfrpSocket* pTunSocket)
+void send_new_client_begin(lfrp_socket* socket_state, lfrp_socket* tunnel_socket)
 {
-    CSendBuffer buf;
-    buf.pBuffer = new char[PACK_SIZE_DATA_BEG];
-    buf.nLen = PACK_SIZE_DATA_BEG;
-    int* pData = (int*)buf.pBuffer;
-    pData[0] = MAGIC_NUMBER;
-    pData[1] = PACK_TYPE_DATA_BEG;
-    pData[2] = PACK_SIZE_DATA_BEG;
-    pData[3] = pSocket->sock;
-    pData[4] = GetNextSeq(SEQ_CLIENT, pSocket->sock);
-    pTunSocket->vecSendBuf.push_back(buf);
-    pTunSocket->Op = OP_WRITE;
+    send_buffer buf;
+    buf.buffer_ptr = new char[lfrp_pack_size_data_beg];
+    buf.byte_length = lfrp_pack_size_data_beg;
+    int* data_ptr = (int*)buf.buffer_ptr;
+    data_ptr[0] = lfrp_magic_number;
+    data_ptr[1] = packet_type_data_begin;
+    data_ptr[2] = lfrp_pack_size_data_beg;
+    data_ptr[3] = socket_state->sock;
+    data_ptr[4] = get_next_sequence(seq_client, socket_state->sock);
+    tunnel_socket->send_queue.push_back(buf);
+    tunnel_socket->event_flags = lfrp_op_write;
 }
 
-int mainSelect(SOCKET& sockListen)
+int main_select(socket_handle& listening_socket)
 {
-    int nRet = 0;
-    CLfrpSocket sockTun;
-    CSocketMap mapSvr;    // 业务服务代理连接
+    int result = 0;
+    lfrp_socket tunnel_endpoint;
+    socket_map map_svr;    // 业务服务代理连接
 
-    if (ConnectSocket(sockTun.sock, strTun.c_str(), nTunPort) != 0)
+    if (connect_socket(tunnel_endpoint.sock, tunnel_host.c_str(), tunnel_port) != 0)
     {
-        sockTun.sock = INVALID_SOCKET;
-        printf("%s connect() Tun Failed: %d\n", GetCurTimeStr(), WSAGetLastError());
+        tunnel_endpoint.sock = invalid_socket;
+        printf("%s connect() Tun Failed: %d\n", get_current_time_string(), get_last_socket_error());
     }
     else
     {
-        SendTunLogin(&sockTun);
+        send_tun_login(&tunnel_endpoint);
     }
 
-    unsigned int uLastTunSec = GetCurSecond();
-    unsigned int uLastHeartBeatSec = GetCurSecond();
-    CLfrpSocket sListen;
-    sListen.sock = sockListen;
+    unsigned int last_tunnel_seconds = get_current_seconds();
+    unsigned int last_heartbeat_seconds = get_current_seconds();
+    lfrp_socket listen_socket_handle;
+    listen_socket_handle.sock = listening_socket;
     while (true)
     {
         //循环判断是否有请求需要处理
-        fd_set fdRead, fdWrite;
+        fd_set read_fd_set, write_fd_set;
         while (true)
         {
-            bool bSetFD = false;
-            FD_ZERO(&fdRead);
-            FD_ZERO(&fdWrite);
-            FD_SET(sListen.sock, &fdRead);
-            SOCKET maxSock = sListen.sock;
-            if (sockTun.sock != INVALID_SOCKET)
+            bool fds_set = false;
+            FD_ZERO(&read_fd_set);
+            FD_ZERO(&write_fd_set);
+            FD_SET(listen_socket_handle.sock, &read_fd_set);
+            socket_handle max_socket = listen_socket_handle.sock;
+            if (tunnel_endpoint.sock != invalid_socket)
             {
-                LfrpSetFD(&sockTun, fdRead, fdWrite);
-                maxSock = max(maxSock, sockTun.sock);
-                bSetFD = true;
+                lfrp_set_fds(&tunnel_endpoint, read_fd_set, write_fd_set);
+                max_socket = max(max_socket, tunnel_endpoint.sock);
+                fds_set = true;
             }
-            for (CSocketMap::iterator iter = mapSvr.begin(); iter != mapSvr.end(); iter++)
+            for (socket_map::iterator iter = map_svr.begin(); iter != map_svr.end(); iter++)
             {
-                CLfrpSocket* pSocket = iter->second;
-                if (pSocket && pSocket->sock != INVALID_SOCKET)
+                lfrp_socket* socket_state = iter->second;
+                if (socket_state && socket_state->sock != invalid_socket)
                 {
-                    LfrpSetFD(pSocket, fdRead, fdWrite);
-                    maxSock = max(maxSock, pSocket->sock);
-                    bSetFD = true;
+                    lfrp_set_fds(socket_state, read_fd_set, write_fd_set);
+                    max_socket = max(max_socket, socket_state->sock);
+                    fds_set = true;
                 }
             }
 
-            if (bSetFD)
+            if (fds_set)
             {
-                timeval timevalSelect = { 5, 0 };
+                timeval timeval_select = { 5, 0 };
                 //这个操作会被阻塞
 #ifdef _WIN32
-                nRet = select(0, &fdRead, &fdWrite, NULL, &timevalSelect);
+                result = select(0, &read_fd_set, &write_fd_set, NULL, &timeval_select);
 #else
-                nRet = select(maxSock + 1, &fdRead, &fdWrite, NULL, &timevalSelect);
+                result = select(max_socket + 1, &read_fd_set, &write_fd_set, NULL, &timeval_select);
 #endif
-                if (nRet == 0)
+                if (result == 0)
                 {
-                    unsigned int uSec = GetCurSecond();
-                    if (sockTun.sock != INVALID_SOCKET && uSec - uLastHeartBeatSec > 10)
+                    unsigned int now_seconds = get_current_seconds();
+                    if (tunnel_endpoint.sock != invalid_socket && now_seconds - last_heartbeat_seconds > 10)
                     { // 10秒心跳
-                        uLastHeartBeatSec = uSec;
-                        CSendBuffer buf;
-                        MakeHeartBeatPack(buf);
-                        sockTun.vecSendBuf.push_back(buf);
-                        sockTun.Op = OP_WRITE;
+                        last_heartbeat_seconds = now_seconds;
+                        send_buffer buf;
+                        make_heartbeat_packet(buf);
+                        tunnel_endpoint.send_queue.push_back(buf);
+                        tunnel_endpoint.event_flags = lfrp_op_write;
                     }
                 }
 
-                if (FD_ISSET(sockListen, &fdRead))
+                if (FD_ISSET(listening_socket, &read_fd_set))
                 {
                     //socket可用了，这时accept一定会立刻返回成功或失败 这里需要处理最大连接数
-                    SOCKET sockNewClient = accept(sockListen, NULL, NULL);
-                    if (sockNewClient != INVALID_SOCKET)
+                    socket_handle new_client_socket = accept(listening_socket, NULL, NULL);
+                    if (new_client_socket != invalid_socket)
                     {
-                        PRINT_ERROR("%s Cli %s,%d: accept new socketID %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, sockNewClient);
+                        lfrp_print_error("%s Cli %s,%d: accept new socketID %d\n", get_current_time_string(), __FUNCTION__, __LINE__, new_client_socket);
 
                         int enable = 1;
-                        if (setsockopt(sockNewClient, IPPROTO_TCP, TCP_NODELAY, (char*)&enable, sizeof(enable)) == SOCKET_ERROR)
+                        if (setsockopt(new_client_socket, IPPROTO_TCP, TCP_NODELAY, (char*)&enable, sizeof(enable)) == socket_error)
                         {
-                            PRINT_ERROR("%s Cli %s,%d: accept socket setopt TCP_NODELAY error\n", GetCurTimeStr(), __FUNCTION__, __LINE__);
+                            lfrp_print_error("%s Cli %s,%d: accept socket setopt TCP_NODELAY error\n", get_current_time_string(), __FUNCTION__, __LINE__);
                         }
 
-                        CLfrpSocket* pSocket = new CLfrpSocket;
-                        pSocket->sock = sockNewClient;
-                        pSocket->nSocketID = sockNewClient;
-                        mapSvr.insert(std::make_pair(pSocket->nSocketID, pSocket));
-                        SendNewClientBegin(pSocket, &sockTun);
+                        lfrp_socket* socket_state = new lfrp_socket;
+                        socket_state->sock = new_client_socket;
+                        socket_state->socket_id = new_client_socket;
+                        map_svr.insert(std::make_pair(socket_state->socket_id, socket_state));
+                        send_new_client_begin(socket_state, &tunnel_endpoint);
                     }
                     //break;
                 }
 
                 //其他socket可用了，判断哪些能读，哪些能写
 #ifdef _WIN32
-                if (fdRead.fd_count > 0)
+                if (read_fd_set.fd_count > 0)
 #endif
                 {
-                    nRet = ProcessRead(&sockTun, mapSvr, fdRead);
+                    result = process_read(&tunnel_endpoint, map_svr, read_fd_set);
                 }
 #ifdef _WIN32
-                if (fdWrite.fd_count > 0)
+                if (write_fd_set.fd_count > 0)
 #endif
                 {
-                    nRet |= ProcessWrite(&sockTun, mapSvr, fdWrite);
+                    result |= process_write(&tunnel_endpoint, map_svr, write_fd_set);
                 }
             }
             else
             {
-                nRet = -1;
+                result = -1;
             }
 
-            //if (nRet == -1)
+            //if (result == -1)
             {
                 // 没有业务，释放CPU
-                if (!bSetFD)
+                if (!fds_set)
                 {
-                    Sleep(1);
+                    lfrp_sleep(1);
                 }
 
-                unsigned int uSec = GetCurSecond();
+                unsigned int now_seconds = get_current_seconds();
                 // 通道连接失败要重连，但需要有间隔
-                if (sockTun.sock == INVALID_SOCKET && uSec - uLastTunSec > 5)
+                if (tunnel_endpoint.sock == invalid_socket && now_seconds - last_tunnel_seconds > 5)
                 {
-                    PRINT_ERROR("%s Cli %s,%d: ConnectSocket %s:%d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, strTun.c_str(), nTunPort);
-                    if (ConnectSocket(sockTun.sock, strTun.c_str(), nTunPort) != 0)
+                    lfrp_print_error("%s Cli %s,%d: connect_socket %s:%d\n", get_current_time_string(), __FUNCTION__, __LINE__, tunnel_host.c_str(), tunnel_port);
+                    if (connect_socket(tunnel_endpoint.sock, tunnel_host.c_str(), tunnel_port) != 0)
                     {
-                        sockTun.sock = INVALID_SOCKET;
-                        printf("%s reconnect() Tun Failed: %d\n", GetCurTimeStr(), WSAGetLastError());
+                        tunnel_endpoint.sock = invalid_socket;
+                        printf("%s reconnect() Tun Failed: %d\n", get_current_time_string(), get_last_socket_error());
                         //return -1;
                     }
                     else
                     {
-                        sockTun.ClearBuffer();  //  bind在timewait时会进这里，但实际发不出去，等后面真连成功会有多个认证包
-                        SendTunLogin(&sockTun);
+                        tunnel_endpoint.clear_buffer();  //  bind在timewait时会进这里，但实际发不出去，等后面真连成功会有多个认证包
+                        send_tun_login(&tunnel_endpoint);
                     }
-                    uLastTunSec = uSec;
+                    last_tunnel_seconds = now_seconds;
                 }
             }
         }
@@ -540,551 +540,551 @@ int mainSelect(SOCKET& sockListen)
     return 0;
 }
 
-#ifdef USE_EPOLL
+#ifdef lfrp_use_epoll
 #include <atomic>
-CSocketMap* pSvrMapAry = nullptr;
-std::atomic<int> nCliVIDCreator(0);
+socket_map* server_socket_maps = nullptr;
+std::atomic<int> next_client_virtual_id(0);
 
-void SendNewClientBegin(int nIndex, CLfrpSocket* pSocket, CLfrpSocket* pTunSocket)
+void send_new_client_begin(int index, lfrp_socket* socket_state, lfrp_socket* tunnel_socket)
 {
-    CSendBuffer buf;
-    buf.pBuffer = new char[PACK_SIZE_DATA_BEG];
-    buf.nLen = PACK_SIZE_DATA_BEG;
-    buf.uCreateTime = GetCurMilliSecond();
-    int* pData = (int*)buf.pBuffer;
-    pData[0] = MAGIC_NUMBER;
-    pData[1] = PACK_TYPE_DATA_BEG;
-    pData[2] = PACK_SIZE_DATA_BEG;
-    pData[3] = pSocket->nSocketID;
-    pData[4] = GetNextSeq(nIndex, SEQ_CLIENT, pSocket->sock);
-    pTunSocket->vecSendBuf.push_back(buf);
-    pTunSocket->Op = OP_WRITE;
+    send_buffer buf;
+    buf.buffer_ptr = new char[lfrp_pack_size_data_beg];
+    buf.byte_length = lfrp_pack_size_data_beg;
+    buf.created_at_seconds = get_current_milliseconds();
+    int* data_ptr = (int*)buf.buffer_ptr;
+    data_ptr[0] = lfrp_magic_number;
+    data_ptr[1] = packet_type_data_begin;
+    data_ptr[2] = lfrp_pack_size_data_beg;
+    data_ptr[3] = socket_state->socket_id;
+    data_ptr[4] = get_next_sequence(index, seq_client, socket_state->sock);
+    tunnel_socket->send_queue.push_back(buf);
+    tunnel_socket->event_flags = lfrp_op_write;
 }
 
-void DoBusSocketErr(int nIndex, CLfrpSocket* pSocket, CLfrpSocket* pTunSocket)
+void do_bus_socket_err(int index, lfrp_socket* socket_state, lfrp_socket* tunnel_socket)
 {
-    CSendBuffer buf;
-    buf.uCreateTime = GetCurMilliSecond();
-    int nSeq = GetNextSeq(SEQ_CLIENT, pSocket->sock);
-    RemoveSeqKey(nIndex, pSocket->sock);
-    MakeDataEndPack(buf, pSocket->nSocketID, nSeq);
-    if (pTunSocket && pTunSocket->sock != INVALID_SOCKET)
+    send_buffer buf;
+    buf.created_at_seconds = get_current_milliseconds();
+    int sequence = get_next_sequence(seq_client, socket_state->sock);
+    remove_sequence_key(index, socket_state->sock);
+    make_data_end_packet(buf, socket_state->socket_id, sequence);
+    if (tunnel_socket && tunnel_socket->sock != invalid_socket)
     {
-        pTunSocket->vecSendBuf.push_back(buf);
-        //pTunSocket->Op = OP_WRITE;
-        FireWriteEvent(pTunSocket->sock);
+        tunnel_socket->send_queue.push_back(buf);
+        //tunnel_socket->Op = lfrp_op_write;
+        fire_write_event(tunnel_socket->sock);
     }
 }
 
-int GetCliServiceNum(CLfrpSocket* pSocket)
+int get_client_service_number(lfrp_socket* socket_state)
 {
     // 根据sock决定使用那个ServiceNumber，虽然通道使用VID，但这个是工作线程分配，不影响
-    return vecServieNumber[abs(pSocket->sock) % vecServieNumber.size()];
+    return service_numbers[abs(socket_state->sock) % service_numbers.size()];
 }
-int GetCliThreadIndex(CLfrpSocket* pSocket)
+int get_client_thread_index(lfrp_socket* socket_state)
 {
     // 根据ServiceNumber决定ThreadIndex
-    return GetCliServiceNum(pSocket) % nThreadCount;
+    return get_client_service_number(socket_state) % thread_count;
 }
-// 注意CliPostAccept是主线程调用，尽量简单；另外这个需要比EpollAdd早，可以在所有消息之前处理事件
-int CliPostAccept(CLfrpSocket* pSocket)
+// 注意client_post_accept是主线程调用，尽量简单；另外这个需要比EpollAdd早，可以在所有消息之前处理事件
+int client_post_accept(lfrp_socket* socket_state)
 {
-    if (pSocket == nullptr)
+    if (socket_state == nullptr)
         return -1;
 
-    //pSocket->nSocketID = pSocket->sock;             // 设置nSocketID
-    pSocket->nSocketID = nCliVIDCreator++;
-    if (pSocket->nSocketID == INVALID_SOCKET)
+    //socket_state->socket_id = socket_state->sock;             // 设置socket_id
+    socket_state->socket_id = next_client_virtual_id++;
+    if (socket_state->socket_id == invalid_socket)
     { // 0是默认值，不使用，循环到了重新分配
-        pSocket->nSocketID = nCliVIDCreator++;
+        socket_state->socket_id = next_client_virtual_id++;
     }
-    pSocket->nServiceNumber = GetCliServiceNum(pSocket);
+    socket_state->service_number = get_client_service_number(socket_state);
     // 因为这个比EpollAdd早，所以socket可用的Fire肯定比这个晚，在Trans里做预处理
-    SetServiceNum(pSocket->sock, pSocket->nServiceNumber);
-    PRINT_INFO("%s %s,%d: SocketID %d use VID %d ServiceNum %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, pSocket->sock, pSocket->nSocketID, pSocket->nServiceNumber);
-    FireTransEvent(pSocket->sock); 
+    set_service_number(socket_state->sock, socket_state->service_number);
+    lfrp_print_info("%s %s,%d: SocketID %d use VID %d ServiceNum %d\n", get_current_time_string(), __FUNCTION__, __LINE__, socket_state->sock, socket_state->socket_id, socket_state->service_number);
+    fire_trans_event(socket_state->sock);
     return 0;
 }
 
 // 转换用于通道登录或客户端Accept后处理(Accept后处理早于所有socket实际事件)
-int CliTrans(int nIndex, int sock, CLfrpSocket* pSocket)
+int client_trans(int index, int sock, lfrp_socket* socket_state)
 {
-    if (pSocket == nullptr)
+    if (socket_state == nullptr)
     {
-        pSocket = GetSockFromInstanceMap(sock);
+        socket_state = get_sock_from_instance_map(sock);
     }
-    if (pSocket == nullptr)
+    if (socket_state == nullptr)
     {
-        PRINT_ERROR("%s %s,%d: SocketID %d cant find instance\n", GetCurTimeStr(), __FUNCTION__, __LINE__, sock);
+        lfrp_print_error("%s %s,%d: SocketID %d cant find instance\n", get_current_time_string(), __FUNCTION__, __LINE__, sock);
         return 0;
     }
 
-    int nServiceNum = GetServiceNum(sock);
-    int nSNSock = GetSockBySN(nServiceNum);
-    if (nSNSock == sock)
+    int service_num = get_service_number(sock);
+    int service_socket = get_socket_by_service_number(service_num);
+    if (service_socket == sock)
     { // 处理通道连接
-        pSocket->Op |= OP_TRANS;
-        if (pSocket->Op | OP_WRITE)
+        socket_state->event_flags |= lfrp_op_trans;
+        if (socket_state->event_flags | lfrp_op_write)
         {
-            PRINT_INFO("%s Cli %s,%d: Tun socketID %d prepare to SendTunLogin\n", GetCurTimeStr(), __FUNCTION__, __LINE__, sock);
-            SendTunLogin(pSocket);
-            pSocket->Op = 0;
-            FireWriteEvent(sock);
+            lfrp_print_info("%s Cli %s,%d: Tun socketID %d prepare to send_tun_login\n", get_current_time_string(), __FUNCTION__, __LINE__, sock);
+            send_tun_login(socket_state);
+            socket_state->event_flags = 0;
+            fire_write_event(sock);
         }
     }
     else
     { // 处理PostAccept
-        pSvrMapAry[nIndex].insert(std::make_pair(pSocket->nSocketID, pSocket));
+        server_socket_maps[index].insert(std::make_pair(socket_state->socket_id, socket_state));
 
-        int nServiceNum = -1;
-        if (pSocket)
+        int service_num = -1;
+        if (socket_state)
         {
-            nServiceNum = pSocket->nServiceNumber; //  GetCliServiceNum(pSocket);
+            service_num = socket_state->service_number; //  get_client_service_number(socket_state);
         }
         else
         {
-            nServiceNum = GetServiceNum(sock);
+            service_num = get_service_number(sock);
         }
-        PRINT_INFO("%s %s,%d: SocketID %d ServiceNum %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, pSocket->nSocketID, nServiceNum);
-        int nSNSock = GetSockBySN(nServiceNum);
-        CLfrpSocket* pSNSocket = GetSockFromInstanceMap(nSNSock);
-        if (pSNSocket)
+        lfrp_print_info("%s %s,%d: SocketID %d ServiceNum %d\n", get_current_time_string(), __FUNCTION__, __LINE__, socket_state->socket_id, service_num);
+        int service_socket = get_socket_by_service_number(service_num);
+        lfrp_socket* service_socket_state = get_sock_from_instance_map(service_socket);
+        if (service_socket_state)
         {
-            PRINT_INFO("%s %s,%d: SocketID %d send tun SocketID %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, pSocket->nSocketID, pSNSocket->sock);
-            SendNewClientBegin(nIndex, pSocket, pSNSocket);
-            FireWriteEvent(pSNSocket->sock);
+            lfrp_print_info("%s %s,%d: SocketID %d send tun SocketID %d\n", get_current_time_string(), __FUNCTION__, __LINE__, socket_state->socket_id, service_socket_state->sock);
+            send_new_client_begin(index, socket_state, service_socket_state);
+            fire_write_event(service_socket_state->sock);
         }
     }
 
     return 0;
 }
 
-int CliRead(int nIndex, int sock, char* pBuffer, int nCount)
+int client_read(int index, int sock, char* buffer_ptr, int count)
 {
-    CLfrpSocket* pSocket = GetSockFromInstanceMap(sock);
-    if (pSocket == nullptr)
+    lfrp_socket* socket_state = get_sock_from_instance_map(sock);
+    if (socket_state == nullptr)
     {
-        PRINT_ERROR("%s Tun %s,%d: SocketID %d cant find instance\n", GetCurTimeStr(), __FUNCTION__, __LINE__, sock);
+        lfrp_print_error("%s Tun %s,%d: SocketID %d cant find instance\n", get_current_time_string(), __FUNCTION__, __LINE__, sock);
         return 0;
     }
 
-    int nServiceNum = GetServiceNum(sock);
-    int nSNSock = GetSockBySN(nServiceNum);
-    if (nSNSock == sock)
+    int service_num = get_service_number(sock);
+    int service_socket = get_socket_by_service_number(service_num);
+    if (service_socket == sock)
     { // 处理通道连接
-        CLfrpSocket* pTunSocket = pSocket;
-        CSocketMap& mapLocalSvr = pSvrMapAry[nIndex];
-        PRINT_INFO("%s Cli %s,%d: Tun recv sock %d buf size %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, sock, nCount);
-        RecordSocketData(RECORD_TYPE_TUN_RECV, sock, pBuffer, nCount);
-        int nRet = AddAESRecvData(pTunSocket, pBuffer, nCount);
-        if (nRet <= 0)
+        lfrp_socket* tunnel_socket = socket_state;
+        socket_map& map_local_svr = server_socket_maps[index];
+        lfrp_print_info("%s Cli %s,%d: Tun recv sock %d buf size %d\n", get_current_time_string(), __FUNCTION__, __LINE__, sock, count);
+        record_socket_data(record_type_tun_recv, sock, buffer_ptr, count);
+        int result = add_aes_recv_data(tunnel_socket, buffer_ptr, count);
+        if (result <= 0)
         {
-            PRINT_ERROR("%s Cli %s,%d: Tun SocketID %d disconnect because read err %d wsaerr %x\n", GetCurTimeStr(), __FUNCTION__, __LINE__, pTunSocket->sock, nRet, WSAGetLastError());
-            CloseLfrpSocket(pTunSocket);
+            lfrp_print_error("%s Cli %s,%d: Tun SocketID %d disconnect because read err %d wsaerr %x\n", get_current_time_string(), __FUNCTION__, __LINE__, tunnel_socket->sock, result, get_last_socket_error());
+            close_lfrp_socket(tunnel_socket);
             // 通道关闭，所有客户侧连接清掉
-            for (CSocketMap::iterator iter = mapLocalSvr.begin(); iter != mapLocalSvr.end(); iter++)
+            for (socket_map::iterator iter = map_local_svr.begin(); iter != map_local_svr.end(); iter++)
             {
-                if (iter->second->sock != INVALID_SOCKET)
+                if (iter->second->sock != invalid_socket)
                 {
-                    PRINT_ERROR("%s Svr %s,%d: Svr SocketID %d disconnect because tun socket disconnect\n", GetCurTimeStr(), __FUNCTION__, __LINE__, iter->second->sock);
-                    CloseLfrpSocket(iter->second);
+                    lfrp_print_error("%s Svr %s,%d: Svr SocketID %d disconnect because tun socket disconnect\n", get_current_time_string(), __FUNCTION__, __LINE__, iter->second->sock);
+                    close_lfrp_socket(iter->second);
                     delete iter->second;
                 }
             }
-            mapLocalSvr.clear();
+            map_local_svr.clear();
 
             // 发送通道重连通知
-            FireConnectEvent(nServiceNum);  // 通道临时问题，需要马上重连，重连失败的才延迟
-            //AddDelayReConnect(nServiceNum);
+            fire_connect_event(service_num);  // 通道临时问题，需要马上重连，重连失败的才延迟
+            //add_delayed_reconnect(service_num);
         }
         else
         {
             // 包收完全了
-            while (pTunSocket->nBufLen >= pTunSocket->nPackLen && pTunSocket->nPackLen > 0)
+            while (tunnel_socket->buffered_length >= tunnel_socket->packet_length && tunnel_socket->packet_length > 0)
             {
-                PRINT_INFO("%s Cli %s,%d: Tun recv sock %d socketID %d pack size %d seq %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, sock, pTunSocket->nSocketID, nRet, pTunSocket->nPackSeq);
-                if (pTunSocket->nType == PACK_TYPE_DATA_END)
+                lfrp_print_info("%s Cli %s,%d: Tun recv sock %d socketID %d pack size %d seq %d\n", get_current_time_string(), __FUNCTION__, __LINE__, sock, tunnel_socket->socket_id, result, tunnel_socket->packet_sequence);
+                if (tunnel_socket->type_code == packet_type_data_end)
                 { // 客户端断开
-                    CSocketMap::iterator iter = mapLocalSvr.find(pTunSocket->nSocketID);
-                    if (iter != mapLocalSvr.end())
+                    socket_map::iterator iter = map_local_svr.find(tunnel_socket->socket_id);
+                    if (iter != map_local_svr.end())
                     {
-                        PRINT_ERROR("%s Svr %s,%d: Svr SocketID %d disconnect because Cli send DataEnd\n", GetCurTimeStr(), __FUNCTION__, __LINE__, iter->second->sock);
+                        lfrp_print_error("%s Svr %s,%d: Svr SocketID %d disconnect because Cli send DataEnd\n", get_current_time_string(), __FUNCTION__, __LINE__, iter->second->sock);
                         // 服务侧断开，也要同时断开业务侧连接
-                        RemoveSeqKey(nIndex, iter->second->sock);  // 客户端断开，从map中删除
-                        CloseLfrpSocket(iter->second);
+                        remove_sequence_key(index, iter->second->sock);  // 客户端断开，从map中删除
+                        close_lfrp_socket(iter->second);
                         delete iter->second;
-                        mapLocalSvr.erase(iter);
+                        map_local_svr.erase(iter);
                     }
 
                     // 取掉结束包
-                    DropOnePack(pTunSocket);
+                    drop_one_packet(tunnel_socket);
                 }
-                else if (pTunSocket->nType > PACK_TYPE_DATA_BEG && pTunSocket->nType <= PACK_TYPE_DATA_END)
+                else if (tunnel_socket->type_code > packet_type_data_begin && tunnel_socket->type_code <= packet_type_data_end)
                 {
-                    CSocketMap::iterator iter = mapLocalSvr.find(pTunSocket->nSocketID);
-                    if (iter != mapLocalSvr.end())
+                    socket_map::iterator iter = map_local_svr.find(tunnel_socket->socket_id);
+                    if (iter != map_local_svr.end())
                     {
-                        CLfrpSocket* pSocket = iter->second;
-                        if (pSocket->sock != INVALID_SOCKET)
+                        lfrp_socket* socket_state = iter->second;
+                        if (socket_state->sock != invalid_socket)
                         {
-                            PRINT_INFO("%s Cli %s,%d: Tun send pack to Server\n", GetCurTimeStr(), __FUNCTION__, __LINE__);
-                            if (EpollMoveSendPack(pTunSocket, pSocket)) // Epoll复用Tun，收到的每个包pTunSocket->nSocketID可能变
+                            lfrp_print_info("%s Cli %s,%d: Tun send pack to Server\n", get_current_time_string(), __FUNCTION__, __LINE__);
+                            if (epoll_move_send_packet(tunnel_socket, socket_state)) // Epoll复用Tun，收到的每个包tunnel_socket->socket_id可能变
                             {
-                                //pSocket->Op = OP_WRITE;
-                                FireWriteEvent(pSocket->sock);
+                                //socket_state->Op = lfrp_op_write;
+                                fire_write_event(socket_state->sock);
                             }
                         }
                     }
                     else
                     {
                         // 客户侧连接失败，需要通知服务侧清掉这条连接，此时SocketID用包里的，seq为0
-                        //DoBusSocketErr(nIndex, pSocket, pTunSocket);
-                        CSendBuffer buf;
-                        buf.uCreateTime = GetCurMilliSecond();
-                        MakeDataEndPack(buf, pTunSocket->nSocketID, 0);
-                        if (pTunSocket && pTunSocket->sock != INVALID_SOCKET)
+                        //do_bus_socket_err(index, socket_state, tunnel_socket);
+                        send_buffer buf;
+                        buf.created_at_seconds = get_current_milliseconds();
+                        make_data_end_packet(buf, tunnel_socket->socket_id, 0);
+                        if (tunnel_socket && tunnel_socket->sock != invalid_socket)
                         {
-                            pTunSocket->vecSendBuf.push_back(buf);
-                            //pTunSocket->Op = OP_WRITE;
-                            FireWriteEvent(pTunSocket->sock);
+                            tunnel_socket->send_queue.push_back(buf);
+                            //tunnel_socket->Op = lfrp_op_write;
+                            fire_write_event(tunnel_socket->sock);
                         }
 
                         // 没有对应端，取掉包
-                        DropOnePack(pTunSocket);
+                        drop_one_packet(tunnel_socket);
                     }
                 }
-                else if (pTunSocket->nType == PACK_TYPE_TUN_END)
+                else if (tunnel_socket->type_code == packet_type_tunnel_end)
                 { // 服务端通道整个断开，清掉所有相关业务连接；其实server异常了，也会同步关闭vistor，不会收到这条
-                    for (CSocketMap::iterator iter = mapLocalSvr.begin(); iter != mapLocalSvr.end(); iter++)
+                    for (socket_map::iterator iter = map_local_svr.begin(); iter != map_local_svr.end(); iter++)
                     {
-                        CloseLfrpSocket(iter->second);
+                        close_lfrp_socket(iter->second);
                         delete iter->second;
                     }
-                    mapLocalSvr.clear();
+                    map_local_svr.clear();
 
                     // 取掉结束包
-                    DropOnePack(pTunSocket);
+                    drop_one_packet(tunnel_socket);
                 }
-                else if (pTunSocket->nType == PACK_TYPE_HEART_BEAT)
+                else if (tunnel_socket->type_code == packet_type_heartbeat)
                 { // 心跳包
                     // 取掉包
-                    DropOnePack(pTunSocket);
+                    drop_one_packet(tunnel_socket);
                 }
                 else
                 { // 不认识的包
-                    PRINT_ERROR("%s Svr %s,%d: receive illeage packe type %d size %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, pTunSocket->nType, pTunSocket->nPackLen);
-                    DropOnePack(pTunSocket);
+                    lfrp_print_error("%s Svr %s,%d: receive illeage packe type %d size %d\n", get_current_time_string(), __FUNCTION__, __LINE__, tunnel_socket->type_code, tunnel_socket->packet_length);
+                    drop_one_packet(tunnel_socket);
                 }
             }
         }
     }
     else
     { // 业务连接收到数据
-        CLfrpSocket* pTunSocket = GetSockFromInstanceMap(nSNSock);
-        if (pTunSocket)
+        lfrp_socket* tunnel_socket = get_sock_from_instance_map(service_socket);
+        if (tunnel_socket)
         {
-            pSocket->nLastRecvSec = GetCurSecond();
-            int nSeq = GetNextSeq(nIndex, SEQ_CLIENT, pSocket->sock);
-            //PRINT_INFO("%s Cli %s,%d: Svr socketID %d recv pack size %d seq %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, pSocket->sock, nCount, nSeq);
+            socket_state->last_receive_seconds = get_current_seconds();
+            int sequence = get_next_sequence(index, seq_client, socket_state->sock);
+            //lfrp_print_info("%s Cli %s,%d: Svr socketID %d recv pack size %d seq %d\n", get_current_time_string(), __FUNCTION__, __LINE__, socket_state->sock, count, sequence);
             // todo, 注释掉下面的代码
-            //std::string str(pBuffer, nCount);
-            //PRINT_INFO("%s Cli %s,%d: Svr socketID %d recv pack size %d:%s seq %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, pSocket->nSocketID, nCount, str.c_str(), nSeq);
+            //std::string str(buffer_ptr, count);
+            //lfrp_print_info("%s Cli %s,%d: Svr socketID %d recv pack size %d:%s seq %d\n", get_current_time_string(), __FUNCTION__, __LINE__, socket_state->socket_id, count, str.c_str(), sequence);
 
-            CSendBuffer buf;
-            buf.pBuffer = new char[PACK_SIZE_DATA + nCount];
-            buf.nLen = PACK_SIZE_DATA + nCount;
-            buf.uCreateTime = GetCurMilliSecond();
-            int* pData = (int*)buf.pBuffer;
-            pData[0] = MAGIC_NUMBER;
-            pData[1] = PACK_TYPE_DATA;
-            pData[2] = buf.nLen;
-            pData[3] = pSocket->nSocketID;
-            pData[4] = nSeq;
-            memcpy(buf.pBuffer + PACK_SIZE_DATA, pBuffer, nCount);
-            pTunSocket->vecSendBuf.push_back(buf);
-            //pTunSocket->Op = OP_WRITE;
+            send_buffer buf;
+            buf.buffer_ptr = new char[lfrp_pack_size_data + count];
+            buf.byte_length = lfrp_pack_size_data + count;
+            buf.created_at_seconds = get_current_milliseconds();
+            int* data_ptr = (int*)buf.buffer_ptr;
+            data_ptr[0] = lfrp_magic_number;
+            data_ptr[1] = packet_type_data;
+            data_ptr[2] = buf.byte_length;
+            data_ptr[3] = socket_state->socket_id;
+            data_ptr[4] = sequence;
+            memcpy(buf.buffer_ptr + lfrp_pack_size_data, buffer_ptr, count);
+            tunnel_socket->send_queue.push_back(buf);
+            //tunnel_socket->Op = lfrp_op_write;
 
             // todo, 可能连接业务的connect还没完全，发送写事件导致Svr服务异常，需要Svr连接完成后发回到Cli置状态
-            FireWriteEvent(pTunSocket->sock);
+            fire_write_event(tunnel_socket->sock);
         }
     }
     return 0;
 }
 
-int CliWrite(int nIndex, int sock)
+int client_write(int index, int sock)
 {
-    PRINT_INFO("%s Cli %s,%d: socketID %d CliWrite\n", GetCurTimeStr(), __FUNCTION__, __LINE__, sock);
+    lfrp_print_info("%s Cli %s,%d: socketID %d client_write\n", get_current_time_string(), __FUNCTION__, __LINE__, sock);
 
-    int nRet = 0;
-    CLfrpSocket* pSocket = GetSockFromInstanceMap(sock);
-    if (pSocket == nullptr)
+    int result = 0;
+    lfrp_socket* socket_state = get_sock_from_instance_map(sock);
+    if (socket_state == nullptr)
     {
-        PRINT_INFO("%s Tun %s,%d: SocketID %d cant find instance\n", GetCurTimeStr(), __FUNCTION__, __LINE__, sock);
+        lfrp_print_info("%s Tun %s,%d: SocketID %d cant find instance\n", get_current_time_string(), __FUNCTION__, __LINE__, sock);
         return 0;
     }
 
-    int nServiceNum = GetServiceNum(sock);
-    if (nServiceNum == -1)
+    int service_num = get_service_number(sock);
+    if (service_num == -1)
     {
-        int nThreadIndex = GetThreadIndexByNum(nServiceNum);
-        if (nThreadIndex != nIndex)
+        int thread_index = get_thread_index_by_num(service_num);
+        if (thread_index != index)
         { // Socket可用会收到可读和可写，可读会trans，但第一个可写会进这里不匹配
             return 0;
         }
     }
 
-    int nSNSock = GetSockBySN(nServiceNum);
-    CSocketMap& mapSvr = pSvrMapAry[nIndex];
-    if (nSNSock == sock)
+    int service_socket = get_socket_by_service_number(service_num);
+    socket_map& map_svr = server_socket_maps[index];
+    if (service_socket == sock)
     { // 处理通道连接
-        pSocket->Op |= OP_WRITE;
-        if (pSocket->Op & OP_TRANS)
+        socket_state->event_flags |= lfrp_op_write;
+        if (socket_state->event_flags & lfrp_op_trans)
         {
-            PRINT_INFO("%s Cli %s,%d: Tun socketID %d prepare to SendTunLogin\n", GetCurTimeStr(), __FUNCTION__, __LINE__, sock);
-            SendTunLogin(pSocket);
-            pSocket->Op = 0;
-            FireWriteEvent(sock);
+            lfrp_print_info("%s Cli %s,%d: Tun socketID %d prepare to send_tun_login\n", get_current_time_string(), __FUNCTION__, __LINE__, sock);
+            send_tun_login(socket_state);
+            socket_state->event_flags = 0;
+            fire_write_event(sock);
         }
         else
         {
-            bool nError = false;
-            CLfrpSocket* pTunSocket = pSocket;
-            for (int i = 0; i < pTunSocket->vecSendBuf.size(); i++)
+            bool error_code = false;
+            lfrp_socket* tunnel_socket = socket_state;
+            for (int i = 0; i < tunnel_socket->send_queue.size(); i++)
             {
-                CSendBuffer& buf = pTunSocket->vecSendBuf[i];
+                send_buffer& buf = tunnel_socket->send_queue[i];
 
-                int nType, nPakLen, nSocketID, nSeq;
-                GetInfoFromBuf(buf, nType, nPakLen, nSocketID, nSeq);
-                PRINT_INFO("%s Cli %s,%d: Tun send socketID %d pack to TunServer size %d seq %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, nSocketID, buf.nLen, nSeq);
+                int type_code, payload_packet_length, socket_id, sequence;
+                get_info_from_buffer(buf, type_code, payload_packet_length, socket_id, sequence);
+                lfrp_print_info("%s Cli %s,%d: Tun send socketID %d pack to TunServer size %d seq %d\n", get_current_time_string(), __FUNCTION__, __LINE__, socket_id, buf.byte_length, sequence);
 
                 // 判断所在socket是否正常，数据是否需要发送
-                //CLfrpSocket* pSocket = GetSockFromInstanceMap(nSocketID);
-                //if (pSocket)
+                //lfrp_socket* socket_state = get_sock_from_instance_map(socket_id);
+                //if (socket_state)
                 //{ // 
-                //    //uint64_t uTimeRange = buf.uCreateTime - pSocket->uCreateTime;
+                //    //uint64_t uTimeRange = buf.created_at_seconds - socket_state->created_at_seconds;
                 //    //if (uTimeRange > 0x7FFFFFFF )
                 //    //{ // buf创建时间比socket创建还要早（负数转成大正数），是复用socket导致，需要丢弃
                 //    //    // todo, 下面注释改成INFO级别
-                //    //    PRINT_ERROR("%s Cli %s,%d: socketID %d resued\n", GetCurTimeStr(), __FUNCTION__, __LINE__, nSocketID);
-                //    //    delete[] buf.pBuffer;
+                //    //    lfrp_print_error("%s Cli %s,%d: socketID %d resued\n", get_current_time_string(), __FUNCTION__, __LINE__, socket_id);
+                //    //    delete[] buf.buffer_ptr;
                 //    //    continue;
                 //    //}
                 //}
                 //else
                 //{ // 如果socket已经销毁，不需要发送
-                //    delete[] buf.pBuffer;
+                //    delete[] buf.buffer_ptr;
                 //    continue;
                 //}
 
                 // 发送前加密
-                char* pSendBuffer = buf.pBuffer;
-                int nSendLen = buf.nLen;
-#ifdef USE_AES
-                CAES cAes;
-                pSendBuffer = (char*)cAes.Encrypt(buf.pBuffer, buf.nLen, nSendLen, true);
+                char* send_buffer_ptr = buf.buffer_ptr;
+                int send_length = buf.byte_length;
+#ifdef lfrp_use_aes
+                aes_cipher cipher;
+                send_buffer_ptr = (char*)cipher.encrypt(buf.buffer_ptr, buf.byte_length, send_length, true);
 #endif
                 //开始send
-                nRet = send(pTunSocket->sock, pSendBuffer + buf.nSendIndex, nSendLen - buf.nSendIndex, LFRP_SEND_FLAGS);
-                if (nRet > 0 && nRet < nSendLen - buf.nSendIndex)
+                result = send(tunnel_socket->sock, send_buffer_ptr + buf.send_offset, send_length - buf.send_offset, lfrp_send_flags);
+                if (result > 0 && result < send_length - buf.send_offset)
                 { // 发送一半，等下次发剩余的
-                    buf.nSendIndex += nRet;
-                    nError = true;
-                    CVecSendBuffer& vecBuf = pTunSocket->vecSendBuf;
-                    DeleteBufItems(vecBuf, i);
+                    buf.send_offset += result;
+                    error_code = true;
+                    send_buffers& buffers = tunnel_socket->send_queue;
+                    delete_buffer_items(buffers, i);
                     break;
                 }
-                if (nRet == SOCKET_ERROR && IsReSendSocketError(WSAGetLastError()))
+                if (result == socket_error && is_retryable_send_error(get_last_socket_error()))
                 { // 堵住就等下一个EPOLLOUT事件，清掉已经发送的数据
-                    PRINT_ERROR("%s Cli %s,%d: send to Tun err size %d wsaerr WSAEWOULDBLOCK\n", GetCurTimeStr(), __FUNCTION__, __LINE__, nSendLen);
-                    nError = true;
-                    CVecSendBuffer& vecBuf = pTunSocket->vecSendBuf;
-                    DeleteBufItems(vecBuf, i);
+                    lfrp_print_error("%s Cli %s,%d: send to Tun err size %d wsaerr WSAEWOULDBLOCK\n", get_current_time_string(), __FUNCTION__, __LINE__, send_length);
+                    error_code = true;
+                    send_buffers& buffers = tunnel_socket->send_queue;
+                    delete_buffer_items(buffers, i);
                     /*while (i > 0)
                     {
                         i--;
-                        vecBuf.erase(vecBuf.begin());
+                        buffers.erase(buffers.begin());
                     }*/
                     break;
                 }
-#ifdef USE_AES
-                delete[] pSendBuffer;
+#ifdef lfrp_use_aes
+                delete[] send_buffer_ptr;
 #endif
-                delete[] buf.pBuffer;
-                buf.pBuffer = nullptr;
-                buf.nLen = 0;
-                //事实上，这里可能会有nRet小于bufLen的情况
-                if (nRet == SOCKET_ERROR || nRet == 0)
+                delete[] buf.buffer_ptr;
+                buf.buffer_ptr = nullptr;
+                buf.byte_length = 0;
+                //事实上，这里可能会有result小于buffer_length的情况
+                if (result == socket_error || result == 0)
                 {
-                    PRINT_ERROR("%s Cli %s,%d: Tun SocketID %d disconnect because send err %x\n", GetCurTimeStr(), __FUNCTION__, __LINE__, pTunSocket->sock, nRet);
+                    lfrp_print_error("%s Cli %s,%d: Tun SocketID %d disconnect because send err %x\n", get_current_time_string(), __FUNCTION__, __LINE__, tunnel_socket->sock, result);
                     // Server关闭了
-                    CloseLfrpSocket(pTunSocket);
-                    delete pTunSocket;
-                    SetSockBySN(nServiceNum, INVALID_SOCKET);
+                    close_lfrp_socket(tunnel_socket);
+                    delete tunnel_socket;
+                    set_socket_by_service_number(service_num, invalid_socket);
                     // 通道关闭，所有客户侧连接清掉
-                    for (CSocketMap::iterator iter = mapSvr.begin(); iter != mapSvr.end(); iter++)
+                    for (socket_map::iterator iter = map_svr.begin(); iter != map_svr.end(); iter++)
                     {
-                        if (iter->second->sock != INVALID_SOCKET)
+                        if (iter->second->sock != invalid_socket)
                         {
-                            PRINT_ERROR("%s Cli %s,%d: Svr SocketID %d disconnect because tun socket disconnect\n", GetCurTimeStr(), __FUNCTION__, __LINE__, iter->second->sock);
-                            CloseLfrpSocket(iter->second);
+                            lfrp_print_error("%s Cli %s,%d: Svr SocketID %d disconnect because tun socket disconnect\n", get_current_time_string(), __FUNCTION__, __LINE__, iter->second->sock);
+                            close_lfrp_socket(iter->second);
                             delete iter->second;
                         }
                     }
-                    mapSvr.clear();
-                    nError = true;
+                    map_svr.clear();
+                    error_code = true;
 
                     // 发送通道重连通知
-                    //FireConnectEvent(nServiceNum);
-                    AddDelayReConnect(nServiceNum);
+                    //fire_connect_event(service_num);
+                    add_delayed_reconnect(service_num);
 
                     break; // socket异常不发剩余数据
                 }
             }
-            if (!nError)
+            if (!error_code)
             {
-                pTunSocket->vecSendBuf.clear();
-                //pTunSocket->Op = OP_READ;
+                tunnel_socket->send_queue.clear();
+                //tunnel_socket->Op = lfrp_op_read;
             }
         }
     }
     else
     { // 写数据到业务客户端
-        CLfrpSocket* pTunSocket = GetSockFromInstanceMap(nSNSock);
-        if (pTunSocket)
+        lfrp_socket* tunnel_socket = get_sock_from_instance_map(service_socket);
+        if (tunnel_socket)
         {
-            bool nError = false;
-            for (int i = 0; i < pSocket->vecSendBuf.size(); i++)
+            bool error_code = false;
+            for (int i = 0; i < socket_state->send_queue.size(); i++)
             {
-                CSendBuffer& buf = pSocket->vecSendBuf[i];
-                if (buf.nLen > PACK_SIZE_DATA)
+                send_buffer& buf = socket_state->send_queue[i];
+                if (buf.byte_length > lfrp_pack_size_data)
                 {
-                    int nType, nPakLen, nSocketID, nSeq;
-                    GetInfoFromBuf(buf, nType, nPakLen, nSocketID, nSeq);
-                    PRINT_INFO("%s Cli %s,%d: Svr send socketID %d pack to User size %d seq %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, nSocketID, buf.nLen - PACK_SIZE_DATA, nSeq);
+                    int type_code, payload_packet_length, socket_id, sequence;
+                    get_info_from_buffer(buf, type_code, payload_packet_length, socket_id, sequence);
+                    lfrp_print_info("%s Cli %s,%d: Svr send socketID %d pack to User size %d seq %d\n", get_current_time_string(), __FUNCTION__, __LINE__, socket_id, buf.byte_length - lfrp_pack_size_data, sequence);
 
                     //开始send
-                    nRet = send(pSocket->sock, buf.pBuffer + PACK_SIZE_DATA + buf.nSendIndex, buf.nLen - PACK_SIZE_DATA - buf.nSendIndex, LFRP_SEND_FLAGS);
-                    if (nRet > 0 && nRet < buf.nLen - PACK_SIZE_DATA - buf.nSendIndex)
+                    result = send(socket_state->sock, buf.buffer_ptr + lfrp_pack_size_data + buf.send_offset, buf.byte_length - lfrp_pack_size_data - buf.send_offset, lfrp_send_flags);
+                    if (result > 0 && result < buf.byte_length - lfrp_pack_size_data - buf.send_offset)
                     { // 发送一半，等下次发剩余的
-                        buf.nSendIndex += nRet;
-                        nError = true;
-                        CVecSendBuffer& vecBuf = pSocket->vecSendBuf;
-                        DeleteBufItems(vecBuf, i);
+                        buf.send_offset += result;
+                        error_code = true;
+                        send_buffers& buffers = socket_state->send_queue;
+                        delete_buffer_items(buffers, i);
                         break;
                     }
-                    if (nRet == SOCKET_ERROR && IsReSendSocketError(WSAGetLastError()))
+                    if (result == socket_error && is_retryable_send_error(get_last_socket_error()))
                     { // 缓冲区堵塞等一下重发
-                        PRINT_ERROR("%s Cli %s,%d: send to User err size %d wsaerr WSAEWOULDBLOCK\n", GetCurTimeStr(), __FUNCTION__, __LINE__, buf.nLen - PACK_SIZE_DATA);
-                        nError = true;
-                        CVecSendBuffer& vecBuf = pSocket->vecSendBuf;
-                        DeleteBufItems(vecBuf, i);
+                        lfrp_print_error("%s Cli %s,%d: send to User err size %d wsaerr WSAEWOULDBLOCK\n", get_current_time_string(), __FUNCTION__, __LINE__, buf.byte_length - lfrp_pack_size_data);
+                        error_code = true;
+                        send_buffers& buffers = socket_state->send_queue;
+                        delete_buffer_items(buffers, i);
                         /*while (i > 0)
                         {
                             i--;
-                            vecBuf.erase(vecBuf.begin());
+                            buffers.erase(buffers.begin());
                         }*/
                         break;
                     }
-                    //事实上，这里可能会有nRet小于bufLen的情况
-                    if (nRet == SOCKET_ERROR || nRet == 0)
+                    //事实上，这里可能会有result小于buffer_length的情况
+                    if (result == socket_error || result == 0)
                     {
-                        PRINT_ERROR("%s Cli %s,%d: Svr SocketID %d disconnect because send err %x wsaerr %x\n", GetCurTimeStr(), __FUNCTION__, __LINE__, pSocket->sock, nRet, WSAGetLastError());
+                        lfrp_print_error("%s Cli %s,%d: Svr SocketID %d disconnect because send err %x wsaerr %x\n", get_current_time_string(), __FUNCTION__, __LINE__, socket_state->sock, result, get_last_socket_error());
                         // 客户侧连接失败，需要通知服务侧清掉这条连接
-                        DoBusSocketErr(nIndex, pSocket, pTunSocket);
-                        CSocketMap::iterator iter = mapSvr.find(pSocket->nSocketID);
-                        if (iter != mapSvr.end())
+                        do_bus_socket_err(index, socket_state, tunnel_socket);
+                        socket_map::iterator iter = map_svr.find(socket_state->socket_id);
+                        if (iter != map_svr.end())
                         {
-                            mapSvr.erase(iter);
+                            map_svr.erase(iter);
                         }
-                        CloseLfrpSocket(pSocket);
-                        delete pSocket;
-                        nError = true;
+                        close_lfrp_socket(socket_state);
+                        delete socket_state;
+                        error_code = true;
                         break; // socket异常不发剩余数据
                     }
                 }
-                delete[] buf.pBuffer;
-                buf.pBuffer = nullptr;
-                buf.nLen = 0;
+                delete[] buf.buffer_ptr;
+                buf.buffer_ptr = nullptr;
+                buf.byte_length = 0;
             }
-            if (!nError)
+            if (!error_code)
             {
-                pSocket->vecSendBuf.clear();
-                //pSocket->Op = OP_READ;
+                socket_state->send_queue.clear();
+                //socket_state->Op = lfrp_op_read;
             }
         }
     }
     return 0;
 }
 
-int CliClose(int nIndex, int sock)
+int client_close(int index, int sock)
 {
-    CLfrpSocket* pSocket = GetSockFromInstanceMap(sock);
-    if (pSocket == nullptr)
+    lfrp_socket* socket_state = get_sock_from_instance_map(sock);
+    if (socket_state == nullptr)
     {
-        PRINT_INFO("%s Tun %s,%d: SocketID %d cant find instance\n", GetCurTimeStr(), __FUNCTION__, __LINE__, sock);
+        lfrp_print_info("%s Tun %s,%d: SocketID %d cant find instance\n", get_current_time_string(), __FUNCTION__, __LINE__, sock);
         return 0;
     }
 
-    CSocketMap& mapSvr = pSvrMapAry[nIndex];
-    int nServiceNum = GetServiceNum(sock);
-    int nSNSock = GetSockBySN(nServiceNum);
-    if (nSNSock == sock)
+    socket_map& map_svr = server_socket_maps[index];
+    int service_num = get_service_number(sock);
+    int service_socket = get_socket_by_service_number(service_num);
+    if (service_socket == sock)
     { // 处理通道断开，需要重连
-        CloseLfrpSocket(pSocket);
-        delete pSocket;
-        SetSockBySN(nServiceNum, INVALID_SOCKET);
+        close_lfrp_socket(socket_state);
+        delete socket_state;
+        set_socket_by_service_number(service_num, invalid_socket);
 
         // 通道关闭，所有客户侧连接清掉
-        for (CSocketMap::iterator iter = mapSvr.begin(); iter != mapSvr.end(); iter++)
+        for (socket_map::iterator iter = map_svr.begin(); iter != map_svr.end(); iter++)
         {
-            if (iter->second->sock != INVALID_SOCKET)
+            if (iter->second->sock != invalid_socket)
             {
-                PRINT_ERROR("%s Cli %s,%d: Svr SocketID %d disconnect because tun socket disconnect\n", GetCurTimeStr(), __FUNCTION__, __LINE__, iter->second->sock);
-                CloseLfrpSocket(iter->second);
+                lfrp_print_error("%s Cli %s,%d: Svr SocketID %d disconnect because tun socket disconnect\n", get_current_time_string(), __FUNCTION__, __LINE__, iter->second->sock);
+                close_lfrp_socket(iter->second);
                 delete iter->second;
             }
         }
-        mapSvr.clear();
+        map_svr.clear();
 
         // 发送通道重连通知
-        //FireConnectEvent(nServiceNum);
-        AddDelayReConnect(nServiceNum);
+        //fire_connect_event(service_num);
+        add_delayed_reconnect(service_num);
     }
     else
     { // 业务连接断开通知业务侧
-        //PRINT_ERROR("%s Cli %s,%d: Svr SocketID %d disconnect because send err %x wsaerr %x\n", GetCurTimeStr(), __FUNCTION__, __LINE__, pSocket->sock, nRet, WSAGetLastError());
+        //lfrp_print_error("%s Cli %s,%d: Svr SocketID %d disconnect because send err %x wsaerr %x\n", get_current_time_string(), __FUNCTION__, __LINE__, socket_state->sock, result, get_last_socket_error());
         // 客户侧连接失败，需要通知服务侧清掉这条连接
-        CLfrpSocket* pTunSocket = GetSockFromInstanceMap(nSNSock);
-        if (pTunSocket)
+        lfrp_socket* tunnel_socket = get_sock_from_instance_map(service_socket);
+        if (tunnel_socket)
         {
-            DoBusSocketErr(nIndex, pSocket, pTunSocket);
-            //FireWriteEvent(pTunSocket->sock);
+            do_bus_socket_err(index, socket_state, tunnel_socket);
+            //fire_write_event(tunnel_socket->sock);
         }
-        CSocketMap& mapSvr = pSvrMapAry[nIndex];
-        CSocketMap::iterator iter = mapSvr.find(pSocket->nSocketID);
-        if (iter != mapSvr.end())
+        socket_map& map_svr = server_socket_maps[index];
+        socket_map::iterator iter = map_svr.find(socket_state->socket_id);
+        if (iter != map_svr.end())
         {
-            mapSvr.erase(iter);
+            map_svr.erase(iter);
         }
-        CloseLfrpSocket(pSocket);
-        delete pSocket;
+        close_lfrp_socket(socket_state);
+        delete socket_state;
     }
 
     return 0;
 }
 
-unsigned int uLastHeartBeatSec;
-int CliTimer()
+unsigned int last_heartbeat_seconds;
+int client_timer()
 {
-    CommTimer();
+    common_timer();
 
-    unsigned int uSec = GetCurSecond();
-    if (uSec - uLastHeartBeatSec > 10)
+    unsigned int now_seconds = get_current_seconds();
+    if (now_seconds - last_heartbeat_seconds > 10)
     {
-        std::vector<int> vecSNSock = GetActiveSNSock();
-        for (std::vector<int>::iterator iter = vecSNSock.begin(); iter != vecSNSock.end(); iter++)
+        std::vector<int> service_sockets = get_active_service_sockets();
+        for (std::vector<int>::iterator iter = service_sockets.begin(); iter != service_sockets.end(); iter++)
         {
-            FireHeartBeatEvent(*iter);
+            fire_heartbeat_event(*iter);
         }
     }
 
@@ -1094,110 +1094,110 @@ int CliTimer()
 
 int main(int argc, char** argv)
 {
-    int nRet = 0;
-    PRINT_ERROR("%s Usage: 'lfrp_client -th tunHost -tp tunPort -sp LocalServerPort -sn ServiceNumber -k AESKey', default is 'lfrp_client -th %s -tp %d -sp %d -sn %d -k %s'\n", GetCurTimeStr(), strTun.c_str(), nTunPort, nSvrPort, nServiceNumber, strAesKey.c_str());
+    int result = 0;
+    lfrp_print_error("%s Usage: 'lfrp_client -th tunHost -tp tunPort -sp LocalServerPort -sn ServiceNumber -k AESKey', default is 'lfrp_client -th %s -tp %d -sp %d -sn %d -k %s'\n", get_current_time_string(), tunnel_host.c_str(), tunnel_port, server_port, service_number, aes_key.c_str());
     int i = 0;
     for (i = 0; i < argc; i++)
     {
         if (strcmp(argv[i], "-th") == 0 && i + 1 <= argc)
         {
             i++;
-            strTun = argv[i];
+            tunnel_host = argv[i];
         }
         else if (strcmp(argv[i], "-tp") == 0 && i + 1 <= argc)
         {
             i++;
-            nTunPort = atoi(argv[i]);
+            tunnel_port = atoi(argv[i]);
         }
         else if (strcmp(argv[i], "-sp") == 0 && i + 1 <= argc)
         {
             i++;
-            nSvrPort = atoi(argv[i]);
+            server_port = atoi(argv[i]);
         }
         else if (strcmp(argv[i], "-k") == 0 && i + 1 <= argc)
         {
             i++;
-            strAesKey = argv[i];
+            aes_key = argv[i];
         }
         else if (strcmp(argv[i], "-sn") == 0 && i + 1 <= argc)
         {
             i++;
-            nServiceNumber = atoi(argv[i]);
+            service_number = atoi(argv[i]);
         }
-#ifdef USE_EPOLL
+#ifdef lfrp_use_epoll
         else if (strcmp(argv[i], "-snr") == 0 && i + 1 <= argc)
         { // service number range，"1-4,7-8,13"
             i++;
-            std::string strNumbers = argv[i];
-            std::vector<std::string> vecGroup = stringSplit(strNumbers, ',');
-            for (size_t i = 0; i < vecGroup.size(); i++)
+            std::string service_ranges = argv[i];
+            std::vector<std::string> range_groups = split_string(service_ranges, ',');
+            for (size_t i = 0; i < range_groups.size(); i++)
             {
-                std::vector<std::string> vecRange = stringSplit(vecGroup[i], '-');
-                if (vecRange.size() > 1)
+                std::vector<std::string> range_bounds = split_string(range_groups[i], '-');
+                if (range_bounds.size() > 1)
                 { // 只取前2个，且要前面小于后面
-                    int nSNBeg = atoi(vecRange[0].c_str());
-                    int nSNEnd = atoi(vecRange[1].c_str());
-                    for (size_t k = nSNBeg; k <= nSNEnd; k++)
+                    int service_range_start = atoi(range_bounds[0].c_str());
+                    int service_range_end = atoi(range_bounds[1].c_str());
+                    for (size_t k = service_range_start; k <= service_range_end; k++)
                     {
-                        vecServieNumber.push_back(k);
+                        service_numbers.push_back(k);
                     }
                 }
                 else
                 {
-                    vecServieNumber.push_back(atoi(vecRange[0].c_str()));
+                    service_numbers.push_back(atoi(range_bounds[0].c_str()));
                 }
             }
         }
 #endif
     }
-#ifdef USE_EPOLL
+#ifdef lfrp_use_epoll
     // Epoll模式默认开4个ServiceNumber，注意不要开多个相同ServiceNumber的进程
-    if (vecServieNumber.size() == 0)
+    if (service_numbers.size() == 0)
     {
-        for (size_t i = 0; i < DEFAULT_EPOLL_SERVICE_NUM; i++)
+        for (size_t i = 0; i < lfrp_default_epoll_service_num; i++)
         {
-            vecServieNumber.push_back(i);
+            service_numbers.push_back(i);
         }
     }
 #endif
 
     // 初始化AES密钥信息
-    CAES::GlobalInit(strAesKey.c_str());
+    aes_cipher::initialize_global_key(aes_key.c_str());
 
     // 初始化socket
-    InitSocket();
+    init_socket();
     
-    InitSection("lfrp_client");
-#ifdef USE_EPOLL
-    uLastHeartBeatSec = GetCurSecond();
-    InitLog("./lfrp_client.txt");
+    init_section("lfrp_client");
+#ifdef lfrp_use_epoll
+    last_heartbeat_seconds = get_current_seconds();
+    init_log("./lfrp_client.txt");
     // 初始化epooll工作线程相关
-    SetBusWorkerCallBack(CliRead, CliWrite, CliClose, CliTrans, CliPostAccept, CliTimer);
-    InitWorkerThreads();
-    pSvrMapAry = new CSocketMap[nThreadCount];
+    set_bus_worker_callbacks(client_read, client_write, client_close, client_trans, client_post_accept, client_timer);
+    init_worker_threads();
+    server_socket_maps = new socket_map[thread_count];
 
     // 负责所有ServiceNumber连接和重连通道
-    std::thread* pConnectThread = new std::thread(ConnectWorker, strTun.c_str(), nTunPort);
+    std::thread* connection_thread = new std::thread(connect_worker, tunnel_host.c_str(), tunnel_port);
 #endif
 
     // 监听端口
-    SOCKET sockListen = INVALID_SOCKET;
-#ifdef USE_EPOLL
-    nRet = EpollListenSocket(epollfd, sockListen, strSvr.c_str(), nSvrPort);
+    socket_handle listening_socket = invalid_socket;
+#ifdef lfrp_use_epoll
+    result = epoll_listen_socket(epoll_fd, listening_socket, server_host.c_str(), server_port);
 #else
-    nRet = ListenSocket(sockListen, strSvr.c_str(), nSvrPort);
+    result = listen_socket(listening_socket, server_host.c_str(), server_port);
 #endif
-    if (nRet != 0)
+    if (result != 0)
     {
         return 1;
     };
 
 
-#ifdef USE_EPOLL
-    FireConnectEvent(-1);
-    mainEpoll(epollfd, sockListen);
-    bExitPorcess = true;
+#ifdef lfrp_use_epoll
+    fire_connect_event(-1);
+    main_epoll(epoll_fd, listening_socket);
+    exit_requested = true;
 #else
-    mainSelect(sockListen);
+    main_select(listening_socket);
 #endif
 }

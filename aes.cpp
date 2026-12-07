@@ -6,7 +6,7 @@
 #include <fstream>
 #include "aes.h"
 
-unsigned char Mul_01[256] = {
+unsigned char mul_01[256] = {
     0x00,0x01,0x02,0x03,0x04,0x05,0x06,0x07,0x08,0x09,0x0a,0x0b,0x0c,0x0d,0x0e,0x0f,
     0x10,0x11,0x12,0x13,0x14,0x15,0x16,0x17,0x18,0x19,0x1a,0x1b,0x1c,0x1d,0x1e,0x1f,
     0x20,0x21,0x22,0x23,0x24,0x25,0x26,0x27,0x28,0x29,0x2a,0x2b,0x2c,0x2d,0x2e,0x2f,
@@ -25,7 +25,7 @@ unsigned char Mul_01[256] = {
     0xf0,0xf1,0xf2,0xf3,0xf4,0xf5,0xf6,0xf7,0xf8,0xf9,0xfa,0xfb,0xfc,0xfd,0xfe,0xff,
 };
 
-unsigned char Mul_02[256] = {
+unsigned char mul_02[256] = {
     0x00,0x02,0x04,0x06,0x08,0x0a,0x0c,0x0e,0x10,0x12,0x14,0x16,0x18,0x1a,0x1c,0x1e,
     0x20,0x22,0x24,0x26,0x28,0x2a,0x2c,0x2e,0x30,0x32,0x34,0x36,0x38,0x3a,0x3c,0x3e,
     0x40,0x42,0x44,0x46,0x48,0x4a,0x4c,0x4e,0x50,0x52,0x54,0x56,0x58,0x5a,0x5c,0x5e,
@@ -44,7 +44,7 @@ unsigned char Mul_02[256] = {
     0xfb,0xf9,0xff,0xfd,0xf3,0xf1,0xf7,0xf5,0xeb,0xe9,0xef,0xed,0xe3,0xe1,0xe7,0xe5
 };
 
-unsigned char Mul_03[256] = {
+unsigned char mul_03[256] = {
     0x00,0x03,0x06,0x05,0x0c,0x0f,0x0a,0x09,0x18,0x1b,0x1e,0x1d,0x14,0x17,0x12,0x11,
     0x30,0x33,0x36,0x35,0x3c,0x3f,0x3a,0x39,0x28,0x2b,0x2e,0x2d,0x24,0x27,0x22,0x21,
     0x60,0x63,0x66,0x65,0x6c,0x6f,0x6a,0x69,0x78,0x7b,0x7e,0x7d,0x74,0x77,0x72,0x71,
@@ -63,7 +63,7 @@ unsigned char Mul_03[256] = {
     0x0b,0x08,0x0d,0x0e,0x07,0x04,0x01,0x02,0x13,0x10,0x15,0x16,0x1f,0x1c,0x19,0x1a
 };
 
-unsigned char Mul_09[256] = {
+unsigned char mul_09[256] = {
     0x00,0x09,0x12,0x1b,0x24,0x2d,0x36,0x3f,0x48,0x41,0x5a,0x53,0x6c,0x65,0x7e,0x77,
     0x90,0x99,0x82,0x8b,0xb4,0xbd,0xa6,0xaf,0xd8,0xd1,0xca,0xc3,0xfc,0xf5,0xee,0xe7,
     0x3b,0x32,0x29,0x20,0x1f,0x16,0x0d,0x04,0x73,0x7a,0x61,0x68,0x57,0x5e,0x45,0x4c,
@@ -82,7 +82,7 @@ unsigned char Mul_09[256] = {
     0x31,0x38,0x23,0x2a,0x15,0x1c,0x07,0x0e,0x79,0x70,0x6b,0x62,0x5d,0x54,0x4f,0x46
 };
 
-unsigned char Mul_0b[256] = {
+unsigned char mul_0b[256] = {
     0x00,0x0b,0x16,0x1d,0x2c,0x27,0x3a,0x31,0x58,0x53,0x4e,0x45,0x74,0x7f,0x62,0x69,
     0xb0,0xbb,0xa6,0xad,0x9c,0x97,0x8a,0x81,0xe8,0xe3,0xfe,0xf5,0xc4,0xcf,0xd2,0xd9,
     0x7b,0x70,0x6d,0x66,0x57,0x5c,0x41,0x4a,0x23,0x28,0x35,0x3e,0x0f,0x04,0x19,0x12,
@@ -101,7 +101,7 @@ unsigned char Mul_0b[256] = {
     0xca,0xc1,0xdc,0xd7,0xe6,0xed,0xf0,0xfb,0x92,0x99,0x84,0x8f,0xbe,0xb5,0xa8,0xa3
 };
 
-unsigned char Mul_0d[256] = {
+unsigned char mul_0d[256] = {
     0x00,0x0d,0x1a,0x17,0x34,0x39,0x2e,0x23,0x68,0x65,0x72,0x7f,0x5c,0x51,0x46,0x4b,
     0xd0,0xdd,0xca,0xc7,0xe4,0xe9,0xfe,0xf3,0xb8,0xb5,0xa2,0xaf,0x8c,0x81,0x96,0x9b,
     0xbb,0xb6,0xa1,0xac,0x8f,0x82,0x95,0x98,0xd3,0xde,0xc9,0xc4,0xe7,0xea,0xfd,0xf0,
@@ -120,7 +120,7 @@ unsigned char Mul_0d[256] = {
     0xdc,0xd1,0xc6,0xcb,0xe8,0xe5,0xf2,0xff,0xb4,0xb9,0xae,0xa3,0x80,0x8d,0x9a,0x97
 };
 
-unsigned char Mul_0e[256] = {
+unsigned char mul_0e[256] = {
     0x00,0x0e,0x1c,0x12,0x38,0x36,0x24,0x2a,0x70,0x7e,0x6c,0x62,0x48,0x46,0x54,0x5a,
     0xe0,0xee,0xfc,0xf2,0xd8,0xd6,0xc4,0xca,0x90,0x9e,0x8c,0x82,0xa8,0xa6,0xb4,0xba,
     0xdb,0xd5,0xc7,0xc9,0xe3,0xed,0xff,0xf1,0xab,0xa5,0xb7,0xb9,0x93,0x9d,0x8f,0x81,
@@ -139,7 +139,7 @@ unsigned char Mul_0e[256] = {
     0xd7,0xd9,0xcb,0xc5,0xef,0xe1,0xf3,0xfd,0xa7,0xa9,0xbb,0xb5,0x9f,0x91,0x83,0x8d
 };
 
-unsigned char sBox[] =
+unsigned char aes_s_box[] =
 { /*  0    1    2    3    4    5    6    7    8    9    a    b    c    d    e    f */
     0x63,0x7c,0x77,0x7b,0xf2,0x6b,0x6f,0xc5,0x30,0x01,0x67,0x2b,0xfe,0xd7,0xab,0x76, /*0*/
     0xca,0x82,0xc9,0x7d,0xfa,0x59,0x47,0xf0,0xad,0xd4,0xa2,0xaf,0x9c,0xa4,0x72,0xc0, /*1*/
@@ -158,7 +158,7 @@ unsigned char sBox[] =
     0xe1,0xf8,0x98,0x11,0x69,0xd9,0x8e,0x94,0x9b,0x1e,0x87,0xe9,0xce,0x55,0x28,0xdf, /*e*/
     0x8c,0xa1,0x89,0x0d,0xbf,0xe6,0x42,0x68,0x41,0x99,0x2d,0x0f,0xb0,0x54,0xbb,0x16  /*f*/
 };
-unsigned char invsBox[256] =
+unsigned char aes_inverse_s_box[256] =
 { /*  0    1    2    3    4    5    6    7    8    9    a    b    c    d    e    f  */
     0x52,0x09,0x6a,0xd5,0x30,0x36,0xa5,0x38,0xbf,0x40,0xa3,0x9e,0x81,0xf3,0xd7,0xfb, /*0*/
     0x7c,0xe3,0x39,0x82,0x9b,0x2f,0xff,0x87,0x34,0x8e,0x43,0x44,0xc4,0xde,0xe9,0xcb, /*1*/
@@ -179,40 +179,40 @@ unsigned char invsBox[256] =
 };
 
 // 全局Key
-char CAES::sKey[128];
+char aes_cipher::key_storage[128];
 // S 盒变换
-unsigned char CAES::Sbox[256];
+unsigned char aes_cipher::s_box[256];
 // 逆 S 盒变换
-unsigned char CAES::InvSbox[256];
+unsigned char aes_cipher::inverse_s_box[256];
 // 密钥
-unsigned char CAES::w[11][4][4];
+unsigned char aes_cipher::round_keys[11][4][4];
 
-CAES::CAES()
+aes_cipher::aes_cipher()
 {
 
 }
 
-CAES::~CAES()
+aes_cipher::~aes_cipher()
 {
 
 }
 
-void CAES::GlobalInit(const char* key)
+void aes_cipher::initialize_global_key(const char* key)
 {
-    memset(sKey, 0, 128);
-    strncpy(sKey, key, 128);
-    memcpy(Sbox, sBox, 256);
-    memcpy(InvSbox, invsBox, 256);
-    KeyExpansion(key);
+    memset(key_storage, 0, 128);
+    strncpy(key_storage, key, 128);
+    memcpy(s_box, aes_s_box, 256);
+    memcpy(inverse_s_box, aes_inverse_s_box, 256);
+    key_expansion(key);
 }
 
-void CAES::Xor(unsigned char* in, int len)
+void aes_cipher::apply_xor(unsigned char* in, int len)
 {
     for (int i = 0; i < len; i++)
-        in[i] ^= w[i % 11][0][0];
+        in[i] ^= round_keys[i % 11][0][0];
 }
 
-void CAES::Encrypt(unsigned char* data)
+void aes_cipher::encrypt(unsigned char* data)
 {
     unsigned char state[4][4];
     int i, r, c;
@@ -225,14 +225,14 @@ void CAES::Encrypt(unsigned char* data)
         }
     }
 
-    AddRoundKey(state, w[0]);
+    add_round_key(state, round_keys[0]);
 
     for (i = 1; i <= 10; i++)
     {
-        SubBytes(state);
-        ShiftRows(state);
-        if (i != 10)MixColumns(state);
-        AddRoundKey(state, w[i]);
+        sub_bytes(state);
+        shift_rows(state);
+        if (i != 10)mix_columns(state);
+        add_round_key(state, round_keys[i]);
     }
 
     for (r = 0; r < 4; r++)
@@ -244,7 +244,7 @@ void CAES::Encrypt(unsigned char* data)
     }
 }
 
-void CAES::Decrypt(unsigned char* data)
+void aes_cipher::decrypt(unsigned char* data)
 {
     unsigned char state[4][4];
     int i, r, c;
@@ -257,15 +257,15 @@ void CAES::Decrypt(unsigned char* data)
         }
     }
 
-    AddRoundKey(state, w[10]);
+    add_round_key(state, round_keys[10]);
     for (i = 9; i >= 0; i--)
     {
-        InvShiftRows(state);
-        InvSubBytes(state);
-        AddRoundKey(state, w[i]);
+        inv_shift_rows(state);
+        inv_sub_bytes(state);
+        add_round_key(state, round_keys[i]);
         if (i)
         {
-            InvMixColumns(state);
+            inv_mix_columns(state);
         }
     }
 
@@ -278,54 +278,54 @@ void CAES::Decrypt(unsigned char* data)
     }
 }
 
-void* CAES::Encrypt(void* in, int inlen, int& outlen, bool fill)
+void* aes_cipher::encrypt(void* in, int input_length, int& output_length, bool fill)
 {
-    outlen = inlen;
-    if (fill && inlen % 16 > 0)
-        outlen += 16 - (inlen % 16);
+    output_length = input_length;
+    if (fill && input_length % 16 > 0)
+        output_length += 16 - (input_length % 16);
 
-    unsigned char* data = new unsigned char[outlen];
-    memset(data, 0x0, outlen);
-    memcpy(data, in, inlen);
-    for (int i = 0; i < inlen; i += 16)
+    unsigned char* data = new unsigned char[output_length];
+    memset(data, 0x0, output_length);
+    memcpy(data, in, input_length);
+    for (int i = 0; i < input_length; i += 16)
     {
         // 不足16位的用异或加密
-        if (outlen - i < 16)
-            Xor(data + i, outlen - i);
+        if (output_length - i < 16)
+            apply_xor(data + i, output_length - i);
         else
-            Encrypt(data + i);
+            encrypt(data + i);
     }
 
     return (void*)data;
 }
 
-void* CAES::Decrypt(void* in, int inlen, int& outlen)
+void* aes_cipher::decrypt(void* in, int input_length, int& output_length)
 {
-    outlen = inlen;
-    unsigned char* data = new unsigned char[outlen];
-    memset(data, 0x0, outlen);
-    memcpy(data, in, inlen);
+    output_length = input_length;
+    unsigned char* data = new unsigned char[output_length];
+    memset(data, 0x0, output_length);
+    memcpy(data, in, input_length);
 
-    for (int i = 0; i < outlen; i += 16)
+    for (int i = 0; i < output_length; i += 16)
     {
-        if (outlen - i < 16)
-            Xor(data + i, outlen - i);
+        if (output_length - i < 16)
+            apply_xor(data + i, output_length - i);
         else
-            Decrypt(data + i);
+            decrypt(data + i);
     }
 
     return (void*)data;
 }
 
-void CAES::KeyExpansion(const char* key)
+void aes_cipher::key_expansion(const char* key)
 {
     int i, j, r, c;
-    unsigned char rc[] = { 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36 };
+    unsigned char round_constants[] = { 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36 };
     for (r = 0; r < 4; r++)
     {
         for (c = 0; c < 4; c++)
         {
-            w[0][r][c] = key[r + c * 4];
+            round_keys[0][r][c] = key[r + c * 4];
         }
     }
     for (i = 1; i <= 10; i++)
@@ -335,39 +335,39 @@ void CAES::KeyExpansion(const char* key)
             unsigned char t[4];
             for (r = 0; r < 4; r++)
             {
-                t[r] = j ? w[i][r][j - 1] : w[i - 1][r][3];
+                t[r] = j ? round_keys[i][r][j - 1] : round_keys[i - 1][r][3];
             }
             if (j == 0)
             {
                 unsigned char temp = t[0];
                 for (r = 0; r < 3; r++)
                 {
-                    t[r] = Sbox[t[(r + 1) % 4]];
+                    t[r] = s_box[t[(r + 1) % 4]];
                 }
-                t[3] = Sbox[temp];
-                t[0] ^= rc[i - 1];
+                t[3] = s_box[temp];
+                t[0] ^= round_constants[i - 1];
             }
             for (r = 0; r < 4; r++)
             {
-                w[i][r][j] = w[i - 1][r][j] ^ t[r];
+                round_keys[i][r][j] = round_keys[i - 1][r][j] ^ t[r];
             }
         }
     }
 }
 
-void CAES::SubBytes(unsigned char state[][4])
+void aes_cipher::sub_bytes(unsigned char state[][4])
 {
     int r, c;
     for (r = 0; r < 4; r++)
     {
         for (c = 0; c < 4; c++)
         {
-            state[r][c] = Sbox[state[r][c]];
+            state[r][c] = s_box[state[r][c]];
         }
     }
 }
 
-void CAES::ShiftRows(unsigned char state[][4])
+void aes_cipher::shift_rows(unsigned char state[][4])
 {
     unsigned char t[4];
     int r, c;
@@ -384,7 +384,7 @@ void CAES::ShiftRows(unsigned char state[][4])
     }
 }
 
-void CAES::MixColumns(unsigned char state[][4])
+void aes_cipher::mix_columns(unsigned char state[][4])
 {
     unsigned char t[4];
     int r, c;
@@ -396,15 +396,15 @@ void CAES::MixColumns(unsigned char state[][4])
         }
         for (r = 0; r < 4; r++)
         {
-            state[r][c] = Mul_02[t[r]]
-                ^ Mul_03[t[(r + 1) % 4]]
-                ^ Mul_01[t[(r + 2) % 4]]
-                ^ Mul_01[t[(r + 3) % 4]];
+            state[r][c] = mul_02[t[r]]
+                ^ mul_03[t[(r + 1) % 4]]
+                ^ mul_01[t[(r + 2) % 4]]
+                ^ mul_01[t[(r + 3) % 4]];
         }
     }
 }
 
-void CAES::AddRoundKey(unsigned char state[][4], unsigned char k[][4])
+void aes_cipher::add_round_key(unsigned char state[][4], unsigned char k[][4])
 {
     int r, c;
     for (c = 0; c < 4; c++)
@@ -416,19 +416,19 @@ void CAES::AddRoundKey(unsigned char state[][4], unsigned char k[][4])
     }
 }
 
-void CAES::InvSubBytes(unsigned char state[][4])
+void aes_cipher::inv_sub_bytes(unsigned char state[][4])
 {
     int r, c;
     for (r = 0; r < 4; r++)
     {
         for (c = 0; c < 4; c++)
         {
-            state[r][c] = InvSbox[state[r][c]];
+            state[r][c] = inverse_s_box[state[r][c]];
         }
     }
 }
 
-void CAES::InvShiftRows(unsigned char state[][4])
+void aes_cipher::inv_shift_rows(unsigned char state[][4])
 {
     unsigned char t[4];
     int r, c;
@@ -445,7 +445,7 @@ void CAES::InvShiftRows(unsigned char state[][4])
     }
 }
 
-void CAES::InvMixColumns(unsigned char state[][4])
+void aes_cipher::inv_mix_columns(unsigned char state[][4])
 {
     unsigned char t[4];
     int r, c;
@@ -457,10 +457,10 @@ void CAES::InvMixColumns(unsigned char state[][4])
         }
         for (r = 0; r < 4; r++)
         {
-            state[r][c] = Mul_0e[t[r]]
-                ^ Mul_0b[t[(r + 1) % 4]]
-                ^ Mul_0d[t[(r + 2) % 4]]
-                ^ Mul_09[t[(r + 3) % 4]];
+            state[r][c] = mul_0e[t[r]]
+                ^ mul_0b[t[(r + 1) % 4]]
+                ^ mul_0d[t[(r + 2) % 4]]
+                ^ mul_09[t[(r + 3) % 4]];
         }
     }
 }

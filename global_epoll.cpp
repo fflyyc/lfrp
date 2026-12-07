@@ -11,779 +11,779 @@
 #include "global_epoll.h"
 #include "aes.h"
 
-#ifdef USE_EPOLL
+#ifdef lfrp_use_epoll
 #include <sys/timerfd.h>
 
-int epollfd = 0;
-int nThreadCount = 1;
+int epoll_fd = 0;
+int thread_count = 1;
 
 // 管道用于同步epoll的add和del到主线程
-int pipefd[2] = {-1};
+int pipe_fds[2] = {-1};
 
 // 定时器描述符
-int timerfd = -1;
+int timer_fd = -1;
 
 // 全局sock对实例的映射字典
-std::shared_mutex mtxSockToInstance;
-std::map<int, CLfrpSocket*> mapSockToClass;
+std::shared_mutex mtx_sock_to_instance;
+std::map<int, lfrp_socket*> map_sock_to_class;
 
 // 工作线程同步事件相关
-bool bExitPorcess = false;
-std::condition_variable* pCvAry = nullptr;
-std::mutex* pMutexAry = nullptr;
-std::thread** pThreadAry = nullptr;
-int* pFlagAry = nullptr;
-std::vector<int>* pRecvSockAry = nullptr;
-std::vector<int>* pSendSockAry = nullptr;
-std::vector<int>* pCloseSockAry = nullptr;
-std::vector<int>* pTransSockAry = nullptr;
-std::vector<int>* pHeartBeatSockAry = nullptr;
-CSeqMap* pSeqMapAry = nullptr;
+bool exit_requested = false;
+std::condition_variable* worker_conditions = nullptr;
+std::mutex* worker_mutexes = nullptr;
+std::thread** worker_threads = nullptr;
+int* worker_flag_array = nullptr;
+std::vector<int>* receive_socket_queues = nullptr;
+std::vector<int>* send_socket_queues = nullptr;
+std::vector<int>* close_socket_queues = nullptr;
+std::vector<int>* transfer_socket_queues = nullptr;
+std::vector<int>* heartbeat_socket_queues = nullptr;
+sequence_map* sequence_maps = nullptr;
 
 // 业务回调
-fnBusRead fnBusReadCallback = nullptr;
-fnBusWrite fnBusWriteCallback = nullptr;
-fnBusClose fnBusCloseCallback = nullptr;
-fnBusTrans fnBusTransCallback = nullptr;
-fnBusPostAccept fnBusPostAcceptCallback = nullptr;
-fnBusTimer fnBusTimerCallback = nullptr;
+fn_bus_read fn_bus_read_callback = nullptr;
+fn_bus_write fn_bus_write_callback = nullptr;
+fn_bus_close fn_bus_close_callback = nullptr;
+fn_bus_trans fn_bus_trans_callback = nullptr;
+fn_bus_post_accept fn_bus_post_accept_callback = nullptr;
+fn_bus_timer fn_bus_timer_callback = nullptr;
 
 // sock到serverNumber的字典
-std::shared_mutex mtxSockToSvrNum;
-std::map<int, int> mapSockToServiceNum;
+std::shared_mutex mtx_sock_to_svr_num;
+std::map<int, int> map_sock_to_service_num;
 
 // 重连相关
-std::mutex mtxReConnect;
-std::map<int, unsigned int>  mapServiceNumToTime;        // 发送重连时间，收到新的会更新时间
+std::mutex mtx_re_connect;
+std::map<int, unsigned int>  map_service_num_to_time;        // 发送重连时间，收到新的会更新时间
 // 关闭相关
-std::mutex mtxDelayClose;
-std::map<int, unsigned int>  mapCloseSockToTime;        // 发送重连时间，收到新的会更新时间
+std::mutex mtx_delay_close;
+std::map<int, unsigned int>  map_close_sock_to_time;        // 发送重连时间，收到新的会更新时间
 
-void AddSockToInstanceMap(int sock, CLfrpSocket* pSocket)
+void add_sock_to_instance_map(int sock, lfrp_socket* socket_state)
 {
-    CWriteLock lock(mtxSockToInstance);
-    std::map<int, CLfrpSocket*>::iterator iter = mapSockToClass.find(sock);
-    if (iter != mapSockToClass.end())
+    write_lock lock(mtx_sock_to_instance);
+    std::map<int, lfrp_socket*>::iterator iter = map_sock_to_class.find(sock);
+    if (iter != map_sock_to_class.end())
     {
-        mapSockToClass.erase(iter);;
+        map_sock_to_class.erase(iter);;
     }
-    mapSockToClass.insert(std::make_pair(sock, pSocket));
+    map_sock_to_class.insert(std::make_pair(sock, socket_state));
 }
 
-void RemoveSockFromInstanceMap(int sock)
+void remove_sock_from_instance_map(int sock)
 {
-    CWriteLock lock(mtxSockToInstance);
-    std::map<int, CLfrpSocket*>::iterator iter = mapSockToClass.find(sock);
-    if (iter != mapSockToClass.end())
+    write_lock lock(mtx_sock_to_instance);
+    std::map<int, lfrp_socket*>::iterator iter = map_sock_to_class.find(sock);
+    if (iter != map_sock_to_class.end())
     {
-        mapSockToClass.erase(iter);;
+        map_sock_to_class.erase(iter);;
     }
 }
 
-CLfrpSocket* GetSockFromInstanceMap(int sock)
+lfrp_socket* get_sock_from_instance_map(int sock)
 {
-    CReadLock lock(mtxSockToInstance);
-    std::map<int, CLfrpSocket*>::iterator iter = mapSockToClass.find(sock);
-    if (iter != mapSockToClass.end())
+    read_lock lock(mtx_sock_to_instance);
+    std::map<int, lfrp_socket*>::iterator iter = map_sock_to_class.find(sock);
+    if (iter != map_sock_to_class.end())
     {
         return iter->second;
     }
     return nullptr;
 }
 
-void WorkerWait(std::condition_variable& cvWait, std::mutex& mtxWait, int& nFlag)
+void worker_wait(std::condition_variable& cv_wait, std::mutex& mtx_wait, int& worker_flag)
 {
-    std::unique_lock<std::mutex> lock(mtxWait);
-    if (nFlag)
+    std::unique_lock<std::mutex> lock(mtx_wait);
+    if (worker_flag)
     {
         return;
     }
-    cvWait.wait(lock, [&nFlag]
+    cv_wait.wait(lock, [&worker_flag]
         {
-            return nFlag != 0;
+            return worker_flag != 0;
         });
 }
 
-void WorkerNotify(std::condition_variable& cvWait, std::mutex& mtxWait, int& nFlags, int nAddFlag)
+void worker_notify(std::condition_variable& cv_wait, std::mutex& mtx_wait, int& worker_flags, int added_flag)
 {
-    std::unique_lock<std::mutex> lock(mtxWait);
-    nFlags |= nAddFlag;
+    std::unique_lock<std::mutex> lock(mtx_wait);
+    worker_flags |= added_flag;
     lock.unlock();
-    cvWait.notify_one();
+    cv_wait.notify_one();
 }
 
-void EpollAddEvent(int epollfd, int fd, int state)
+void epoll_add_event(int epoll_fd, int fd, int state)
 {
     struct epoll_event ev;
     ev.events = state;
     ev.data.fd = fd;
-    int nRet = epoll_ctl(epollfd, EPOLL_CTL_ADD, fd, &ev);
-    if (nRet != 0)
+    int result = epoll_ctl(epoll_fd, EPOLL_CTL_ADD, fd, &ev);
+    if (result != 0)
     {
-        PRINT_ERROR("%s %s,%d: EpollAddEvent socketID %d error %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, fd, nRet);
+        lfrp_print_error("%s %s,%d: epoll_add_event socketID %d error %d\n", get_current_time_string(), __FUNCTION__, __LINE__, fd, result);
     }
 }
 
-void EpollDeleteEvent(int epollfd, int fd, int state)
+void epoll_delete_event(int epoll_fd, int fd, int state)
 {
     struct epoll_event ev;
     ev.events = state;
     ev.data.fd = fd;
-    int nRet = epoll_ctl(epollfd, EPOLL_CTL_DEL, fd, &ev);
-    if (nRet != 0)
+    int result = epoll_ctl(epoll_fd, EPOLL_CTL_DEL, fd, &ev);
+    if (result != 0)
     {
-        PRINT_ERROR("%s %s,%d: EpollDeleteEvent socketID %d error %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, fd, nRet);
+        lfrp_print_error("%s %s,%d: epoll_delete_event socketID %d error %d\n", get_current_time_string(), __FUNCTION__, __LINE__, fd, result);
     }
 }
 
-void EpollInit()
+void epoll_init()
 {
     /* 设置每个进程允许打开的最大文件数 */
     struct rlimit rt;
-    rt.rlim_max = rt.rlim_cur = MAX_FILE_NUMBER;
+    rt.rlim_max = rt.rlim_cur = lfrp_max_file_number;
     if (setrlimit(RLIMIT_NOFILE, &rt) == -1) {
-        PRINT_ERROR("setrlimit error");
+        lfrp_print_error("setrlimit error");
         exit(1);
     }
 }
 
-// 先connect再添加epoll监听，不确定在快速连接时是否会错过事件，推荐使用PreConnectSocket、ProcssConnectSocket、EpollPostConnectSocket组合
-int EpollConnectSocket(SOCKET epollfd, SOCKET& sockCon, const char* pIPAddress, int nPort)
+// 先connect再添加epoll监听，不确定在快速连接时是否会错过事件，推荐使用pre_connect_socket、process_connect_socket、epoll_post_connect_socket组合
+int epoll_connect_socket(socket_handle epoll_fd, socket_handle& connecting_socket, const char* ip_address, int port)
 {
-    int nRet = ConnectSocket(sockCon, pIPAddress, nPort);
-    if (nRet < 0 && errno != EINPROGRESS)
+    int result = connect_socket(connecting_socket, ip_address, port);
+    if (result < 0 && errno != EINPROGRESS)
     {
-        close(sockCon);
-        PRINT_ERROR("%s %s,%d: connect socket %s:%d error %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, pIPAddress, nPort, errno);
+        close(connecting_socket);
+        lfrp_print_error("%s %s,%d: connect socket %s:%d error %d\n", get_current_time_string(), __FUNCTION__, __LINE__, ip_address, port, errno);
         return -1;
     }
 
-    EpollAddEvent(epollfd, sockCon, DEFAULT_EPOLL_STAT);
+    epoll_add_event(epoll_fd, connecting_socket, lfrp_default_epoll_stat);
     return 0;
 }
 
-int EpollPostConnectSocket(SOCKET epollfd, SOCKET& sockCon, const char* pIPAddress, int nPort, int nRet)
+int epoll_post_connect_socket(socket_handle epoll_fd, socket_handle& connecting_socket, const char* ip_address, int port, int result)
 {
-    if (nRet < 0 && errno != EINPROGRESS)
+    if (result < 0 && errno != EINPROGRESS)
     {
-        close(sockCon);
-        PRINT_ERROR("%s %s,%d: connect socket %s:%d error %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, pIPAddress, nPort, errno);
+        close(connecting_socket);
+        lfrp_print_error("%s %s,%d: connect socket %s:%d error %d\n", get_current_time_string(), __FUNCTION__, __LINE__, ip_address, port, errno);
         return -1;
     }
 
-    EpollAddEvent(epollfd, sockCon, DEFAULT_EPOLL_STAT);
+    epoll_add_event(epoll_fd, connecting_socket, lfrp_default_epoll_stat);
     return 0;
 }
 
-int EpollListenSocket(SOCKET epollfd, SOCKET& sockListen, const char* pIPAddress, int nPort)
+int epoll_listen_socket(socket_handle epoll_fd, socket_handle& listening_socket, const char* ip_address, int port)
 {
-    int nRet = ListenSocket(sockListen, pIPAddress, nPort);
-    if (nRet != 0)
+    int result = listen_socket(listening_socket, ip_address, port);
+    if (result != 0)
     {
         return 1;
     };
-    EpollAddEvent(epollfd, sockListen, LISTEN_EPOLL_STAT);
+    epoll_add_event(epoll_fd, listening_socket, lfrp_listen_epoll_stat);
     return 0;
 }
 
-int PipeRead(int nIndex, int sock, char* pBuffer, int nCount)
+int pipe_read(int index, int sock, char* buffer_ptr, int count)
 {
-    //PRINT_INFO("%s %s,%d: PipeRead fd %d size %d \n", GetCurTimeStr(), __FUNCTION__, __LINE__, sock, nCount);
-    char* pData = pBuffer;
-    while (nCount >= sizeof(CPipeData))
+    //lfrp_print_info("%s %s,%d: pipe_read fd %d size %d \n", get_current_time_string(), __FUNCTION__, __LINE__, sock, count);
+    char* data_ptr = buffer_ptr;
+    while (count >= sizeof(epoll_pipe_data))
     {
-        CPipeData* pPipeData = (CPipeData*)pData;
-        int fd = pPipeData->fd;
-        if (pPipeData->op == PIPE_OP_ADD_EPOLL)
+        epoll_pipe_data* pipe_data = (epoll_pipe_data*)data_ptr;
+        int fd = pipe_data->fd;
+        if (pipe_data->op == lfrp_pipe_op_add_epoll)
         {
             struct epoll_event ev;
-            ev.events = DEFAULT_EPOLL_STAT;
+            ev.events = lfrp_default_epoll_stat;
             ev.data.fd = fd;
-            int nRet = epoll_ctl(epollfd, EPOLL_CTL_ADD, fd, &ev);
-            if (nRet != 0)
+            int result = epoll_ctl(epoll_fd, EPOLL_CTL_ADD, fd, &ev);
+            if (result != 0)
             {
-                PRINT_ERROR("%s %s,%d: PipeRead addEpoll socketID %d error %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, fd, nRet);
+                lfrp_print_error("%s %s,%d: pipe_read addEpoll socketID %d error %d\n", get_current_time_string(), __FUNCTION__, __LINE__, fd, result);
             }
         }
-        else if (pPipeData->op == PIPE_OP_DEL_EPOLL)
+        else if (pipe_data->op == lfrp_pipe_op_del_epoll)
         {
             struct epoll_event ev;
-            ev.events = DEFAULT_EPOLL_STAT;
+            ev.events = lfrp_default_epoll_stat;
             ev.data.fd = fd;
-            int nRet = epoll_ctl(epollfd, EPOLL_CTL_DEL, fd, NULL/*&ev*/);
-            if (nRet != 0)
+            int result = epoll_ctl(epoll_fd, EPOLL_CTL_DEL, fd, NULL/*&ev*/);
+            if (result != 0)
             {
-                PRINT_ERROR("%s %s,%d: PipeRead delEpoll socketID %d error %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, fd, nRet);
+                lfrp_print_error("%s %s,%d: pipe_read delEpoll socketID %d error %d\n", get_current_time_string(), __FUNCTION__, __LINE__, fd, result);
             }
         }
-        pData += sizeof(CPipeData);
-        nCount -= sizeof(CPipeData);
+        data_ptr += sizeof(epoll_pipe_data);
+        count -= sizeof(epoll_pipe_data);
     }
     return 0;
 }
 
-int PipeClose(int nIndex, int sock)
+int pipe_close(int index, int sock)
 {
-    PRINT_ERROR("%s %s,%d: PipeClose socketID %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, sock);
+    lfrp_print_error("%s %s,%d: pipe_close socketID %d\n", get_current_time_string(), __FUNCTION__, __LINE__, sock);
     return 0;
 }
 
-void EpollReadETPipe(int nIndex, int sockfd, fnRead cbRead, fnClose cbClose)
+void epoll_read_et_pipe(int index, int socket_fd, fn_read cb_read, fn_close cb_close)
 {
-    PRINT_INFO("%s %s,%d: EpollReadETPipe thread %d begin\n", GetCurTimeStr(), __FUNCTION__, __LINE__, nIndex);
-    char buf[RECV_BUFFER_SIZE];
+    lfrp_print_info("%s %s,%d: epoll_read_et_pipe thread %d begin\n", get_current_time_string(), __FUNCTION__, __LINE__, index);
+    char buf[lfrp_recv_buffer_size];
     while (1)
     { // et模式一直读到EAGAIN
-        memset(buf, '\0', RECV_BUFFER_SIZE);
-        int ret = read(sockfd, buf, RECV_BUFFER_SIZE);
-        PRINT_INFO("%s %s,%d: EpollReadETPipe thread %d recv ret %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, nIndex, ret);
+        memset(buf, '\0', lfrp_recv_buffer_size);
+        int ret = read(socket_fd, buf, lfrp_recv_buffer_size);
+        lfrp_print_info("%s %s,%d: epoll_read_et_pipe thread %d recv ret %d\n", get_current_time_string(), __FUNCTION__, __LINE__, index, ret);
         if (ret < 0)
         {
             if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
             {
                 break;
             }
-            if (cbClose)
+            if (cb_close)
             {
-                cbClose(nIndex, sockfd);
+                cb_close(index, socket_fd);
             }
             break;
         }
         else if (ret == 0)
         {
-            if (cbClose)
+            if (cb_close)
             {
-                cbClose(nIndex, sockfd);
+                cb_close(index, socket_fd);
             }
         }
         else
         {
-            if (cbRead)
+            if (cb_read)
             {
-                cbRead(nIndex, sockfd, buf, ret);
+                cb_read(index, socket_fd, buf, ret);
             }
         }
     }
-    PRINT_INFO("%s %s,%d: EpollReadETPipe thread %d end\n", GetCurTimeStr(), __FUNCTION__, __LINE__, nIndex);
+    lfrp_print_info("%s %s,%d: epoll_read_et_pipe thread %d end\n", get_current_time_string(), __FUNCTION__, __LINE__, index);
 }
 
-void EpollReadET(int nIndex, int sockfd, fnRead cbRead, fnClose cbClose)
+void epoll_read_et(int index, int socket_fd, fn_read cb_read, fn_close cb_close)
 {
-    PRINT_INFO("%s %s,%d: EpollReadET thread %d begin\n", GetCurTimeStr(), __FUNCTION__, __LINE__, nIndex);
-    char buf[RECV_BUFFER_SIZE];
+    lfrp_print_info("%s %s,%d: epoll_read_et thread %d begin\n", get_current_time_string(), __FUNCTION__, __LINE__, index);
+    char buf[lfrp_recv_buffer_size];
     while (1)
     { // et模式一直读到EAGAIN
-        memset(buf, '\0', RECV_BUFFER_SIZE);
-        int ret = recv(sockfd, buf, RECV_BUFFER_SIZE, 0);
-        PRINT_INFO("%s %s,%d: EpollReadET thread %d recv ret %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, nIndex, ret);
+        memset(buf, '\0', lfrp_recv_buffer_size);
+        int ret = recv(socket_fd, buf, lfrp_recv_buffer_size, 0);
+        lfrp_print_info("%s %s,%d: epoll_read_et thread %d recv ret %d\n", get_current_time_string(), __FUNCTION__, __LINE__, index, ret);
         if (ret < 0)
         {
             if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
             {
                 break;
             }
-            if (cbClose)
+            if (cb_close)
             {
-                cbClose(nIndex, sockfd);
+                cb_close(index, socket_fd);
             }
             break;
         }
         else if (ret == 0)
         {
-            if (cbClose)
+            if (cb_close)
             {
-                cbClose(nIndex, sockfd);
+                cb_close(index, socket_fd);
             }
             break;
         }
         else
         {
-            if (cbRead)
+            if (cb_read)
             {
-                cbRead(nIndex, sockfd, buf, ret);
+                cb_read(index, socket_fd, buf, ret);
             }
         }
     }
-    PRINT_INFO("%s %s,%d: EpollReadET thread %d end\n", GetCurTimeStr(), __FUNCTION__, __LINE__, nIndex);
+    lfrp_print_info("%s %s,%d: epoll_read_et thread %d end\n", get_current_time_string(), __FUNCTION__, __LINE__, index);
 }
 
 //ET工作模式
-void EpollRunET(int epollfd, epoll_event* events, int nEventNumber, SOCKET& listenfd, fnEpollRead cbRead, fnEpollWrite cbWrite, fnEpollClose cbClose)
+void epoll_run_et(int epoll_fd, epoll_event* events, int event_count, socket_handle& listen_fd, fn_epoll_read cb_read, fn_epoll_write cb_write, fn_epoll_close cb_close)
 {
-    PRINT_INFO("%s %s,%d: EpollRunET has trigger %d events\n", GetCurTimeStr(), __FUNCTION__, __LINE__, nEventNumber);
-    for (int i = 0; i < nEventNumber; i++)
+    lfrp_print_info("%s %s,%d: epoll_run_et has trigger %d events\n", get_current_time_string(), __FUNCTION__, __LINE__, event_count);
+    for (int i = 0; i < event_count; i++)
     {
-        int sockfd = events[i].data.fd;
-        PRINT_INFO("%s %s,%d: EpollRunET the %d event is socket %d with event 0x%x\n", GetCurTimeStr(), __FUNCTION__, __LINE__, i, sockfd, events[i].events);
-        if (sockfd == listenfd)
+        int socket_fd = events[i].data.fd;
+        lfrp_print_info("%s %s,%d: epoll_run_et the %d event is socket %d with event 0x%x\n", get_current_time_string(), __FUNCTION__, __LINE__, i, socket_fd, events[i].events);
+        if (socket_fd == listen_fd)
         {
             //struct sockaddr_in client_address;
             //socklen_t client_addrlength = sizeof(client_address);
-            //int connfd = accept(listenfd, (struct sockaddr*)&client_address, &client_addrlength);
-            int connfd = accept(listenfd, NULL, NULL);
-            if (connfd != INVALID_SOCKET)
+            //int connection_fd = accept(listen_fd, (struct sockaddr*)&client_address, &client_addrlength);
+            int connection_fd = accept(listen_fd, NULL, NULL);
+            if (connection_fd != invalid_socket)
             {
                 int enable = 1;
-                if (setsockopt(connfd, IPPROTO_TCP, TCP_NODELAY, (char*)&enable, sizeof(enable)) == SOCKET_ERROR)
+                if (setsockopt(connection_fd, IPPROTO_TCP, TCP_NODELAY, (char*)&enable, sizeof(enable)) == socket_error)
                 {
-                    PRINT_ERROR("%s Tun %s,%d: accept socket setopt TCP_NODELAY error\n", GetCurTimeStr(), __FUNCTION__, __LINE__);
+                    lfrp_print_error("%s Tun %s,%d: accept socket setopt TCP_NODELAY error\n", get_current_time_string(), __FUNCTION__, __LINE__);
                 }
 
                 /* 非阻塞式连接 */
                 int flags;
-                flags = fcntl(connfd, F_GETFL, NULL);
-                int iRet = fcntl(connfd, F_SETFL, flags | O_NONBLOCK);
+                flags = fcntl(connection_fd, F_GETFL, NULL);
+                int operation_result = fcntl(connection_fd, F_SETFL, flags | O_NONBLOCK);
 
-                PRINT_INFO("%s Tun %s,%d: accept new socketID %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, connfd);
+                lfrp_print_info("%s Tun %s,%d: accept new socketID %d\n", get_current_time_string(), __FUNCTION__, __LINE__, connection_fd);
                 // todo, 新socket实例放主线程这里会影响速度，Tun改到放到read里，但是要管理新连接不发请求的关掉，避免攻击；Cli的Accept需要注意，改的时候也要处理
-                CLfrpSocket* pSocket = new CLfrpSocket;
-                pSocket->sock = connfd;
-                AddSockToInstanceMap(connfd, pSocket);
-                if (fnBusPostAcceptCallback)
+                lfrp_socket* socket_state = new lfrp_socket;
+                socket_state->sock = connection_fd;
+                add_sock_to_instance_map(connection_fd, socket_state);
+                if (fn_bus_post_accept_callback)
                 {
-                    fnBusPostAcceptCallback(pSocket);
+                    fn_bus_post_accept_callback(socket_state);
                 }
-                EpollAddEvent(epollfd, connfd, DEFAULT_EPOLL_STAT);
+                epoll_add_event(epoll_fd, connection_fd, lfrp_default_epoll_stat);
             }
             else
             {
-                PRINT_ERROR("%s Tun %s,%d: accept error socketID %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, connfd);
+                lfrp_print_error("%s Tun %s,%d: accept error socketID %d\n", get_current_time_string(), __FUNCTION__, __LINE__, connection_fd);
             }
         }
-        else if (sockfd == pipefd[0])
+        else if (socket_fd == pipe_fds[0])
         { // 收到pipe
             if (events[i].events & EPOLLIN)
             {
-                EpollReadETPipe(0, sockfd, PipeRead, PipeClose);
+                epoll_read_et_pipe(0, socket_fd, pipe_read, pipe_close);
             }
         }
-        else if (sockfd == timerfd)
+        else if (socket_fd == timer_fd)
         {
             // 1秒定时器触发
-            if (fnBusTimerCallback)
+            if (fn_bus_timer_callback)
             {
-                fnBusTimerCallback();
+                fn_bus_timer_callback();
             }
         }
         else
         {
             if (events[i].events & EPOLLIN)
             {
-                if (cbRead(sockfd) < 0)
-                    cbClose(sockfd);
+                if (cb_read(socket_fd) < 0)
+                    cb_close(socket_fd);
             }
             /*else */if (events[i].events & EPOLLOUT)
             {
-                if (cbWrite(sockfd) < 0)
-                    cbClose(sockfd);
+                if (cb_write(socket_fd) < 0)
+                    cb_close(socket_fd);
             }
             //else //  EPOLLRDHUP | EPOLLERR 等都认为关闭
             if ((events[i].events & EPOLLRDHUP) || (events[i].events & EPOLLERR))
             { // todo，综合关闭的状态去释放
-                cbClose(sockfd);
+                cb_close(socket_fd);
             }
         }
     }
 }
 
-int GetFirstSocket(std::vector<int>& vecSock, std::mutex& mtx)
+int get_first_socket(std::vector<int>& socket_queue, std::mutex& mtx)
 {
-    int sock = INVALID_SOCKET;
+    int sock = invalid_socket;
     std::unique_lock<std::mutex> lock(mtx);
-    if (vecSock.size() > 0)
+    if (socket_queue.size() > 0)
     {
-        sock = vecSock[0];
-        vecSock.erase(vecSock.begin());
+        sock = socket_queue[0];
+        socket_queue.erase(socket_queue.begin());
     }
     lock.unlock();
     return sock;
 }
 
-void MoveSocketVec(std::vector<int>& vecDstSock, std::vector<int>& vecSrcSock, std::mutex& mtx)
+void move_socket_vec(std::vector<int>& destination_sockets, std::vector<int>& source_sockets, std::mutex& mtx)
 {
     std::unique_lock<std::mutex> lock(mtx);
-    vecDstSock.insert(vecDstSock.end(), vecSrcSock.begin(), vecSrcSock.end());
-    vecSrcSock.clear();
+    destination_sockets.insert(destination_sockets.end(), source_sockets.begin(), source_sockets.end());
+    source_sockets.clear();
     lock.unlock();
 }
 
-int GetThreadIndexByNum(int nNum)
+int get_thread_index_by_num(int number)
 {
-    if (nNum < 0)
+    if (number < 0)
     {
-        nNum = -nNum;
+        number = -number;
     }
-    return nNum % nThreadCount;
+    return number % thread_count;
 }
 
-int GetThreadIndex(int sock)
+int get_thread_index(int sock)
 {
-    int nThreadIndex = GetThreadIndexByNum(sock); // 新请求按模确定工作线程
-    CReadLock lockSock(mtxSockToSvrNum);
-    std::map<int, int>::iterator iter = mapSockToServiceNum.find(sock);
-    if (iter != mapSockToServiceNum.end())
+    int thread_index = get_thread_index_by_num(sock); // 新请求按模确定工作线程
+    read_lock lock_sock(mtx_sock_to_svr_num);
+    std::map<int, int>::iterator iter = map_sock_to_service_num.find(sock);
+    if (iter != map_sock_to_service_num.end())
     {
-        nThreadIndex = GetThreadIndexByNum(iter->second); // 有服务号的，按照服务号配对，这样成对操作无需加锁
+        thread_index = get_thread_index_by_num(iter->second); // 有服务号的，按照服务号配对，这样成对操作无需加锁
     }
-    lockSock.unlock();
-    return nThreadIndex;
+    lock_sock.unlock();
+    return thread_index;
 }
 
-int GetServiceNum(int sock)
+int get_service_number(int sock)
 {
-    int nServiceNum = -1;
-    CReadLock lockSock(mtxSockToSvrNum);
-    std::map<int, int>::iterator iter = mapSockToServiceNum.find(sock);
-    if (iter != mapSockToServiceNum.end())
+    int service_num = -1;
+    read_lock lock_sock(mtx_sock_to_svr_num);
+    std::map<int, int>::iterator iter = map_sock_to_service_num.find(sock);
+    if (iter != map_sock_to_service_num.end())
     {
-        nServiceNum = iter->second; // 有服务号的，按照服务号配对，这样成对操作无需加锁
+        service_num = iter->second; // 有服务号的，按照服务号配对，这样成对操作无需加锁
     }
-    lockSock.unlock();
-    return nServiceNum;
+    lock_sock.unlock();
+    return service_num;
 }
 
-void SetServiceNum(int sock, int nServiceNum)
+void set_service_number(int sock, int service_num)
 {
-    CWriteLock lockSock(mtxSockToSvrNum);
-    if (nServiceNum == -1)
+    write_lock lock_sock(mtx_sock_to_svr_num);
+    if (service_num == -1)
     {
-        std::map<int, int>::iterator iter = mapSockToServiceNum.find(sock);
-        if (iter != mapSockToServiceNum.end())
+        std::map<int, int>::iterator iter = map_sock_to_service_num.find(sock);
+        if (iter != map_sock_to_service_num.end())
         {
-            mapSockToServiceNum.erase(iter);
+            map_sock_to_service_num.erase(iter);
         }
         return;
     }
-    std::map<int, int>::iterator iter = mapSockToServiceNum.find(sock);
-    if (iter != mapSockToServiceNum.end())
+    std::map<int, int>::iterator iter = map_sock_to_service_num.find(sock);
+    if (iter != map_sock_to_service_num.end())
     {
-        iter->second = nServiceNum;
+        iter->second = service_num;
     }
     else
     {
-        mapSockToServiceNum.insert(std::make_pair(sock, nServiceNum));
+        map_sock_to_service_num.insert(std::make_pair(sock, service_num));
     }
 }
 
 // sock到serverNumber的字典
-std::shared_mutex mtxSvrNumToSock;
-std::map<int, int> mapSvrNumToSock;
-int GetSockBySN(int nServiceNum)
+std::shared_mutex mtx_svr_num_to_sock;
+std::map<int, int> map_svr_num_to_sock;
+int get_socket_by_service_number(int service_num)
 {
     int sock = -1;
-    CReadLock lockSock(mtxSvrNumToSock);
-    std::map<int, int>::iterator iter = mapSvrNumToSock.find(nServiceNum);
-    if (iter != mapSvrNumToSock.end())
+    read_lock lock_sock(mtx_svr_num_to_sock);
+    std::map<int, int>::iterator iter = map_svr_num_to_sock.find(service_num);
+    if (iter != map_svr_num_to_sock.end())
     {
         sock = iter->second; // 有服务号的，按照服务号配对，这样成对操作无需加锁
     }
-    lockSock.unlock();
+    lock_sock.unlock();
     return sock;
 }
-void SetSockBySN(int nServiceNum, int sock)
+void set_socket_by_service_number(int service_num, int sock)
 {
-    CWriteLock lockSock(mtxSvrNumToSock);
-    if (sock == INVALID_SOCKET)
+    write_lock lock_sock(mtx_svr_num_to_sock);
+    if (sock == invalid_socket)
     {
-        std::map<int, int>::iterator iter = mapSvrNumToSock.find(nServiceNum);
-        if (iter != mapSvrNumToSock.end())
+        std::map<int, int>::iterator iter = map_svr_num_to_sock.find(service_num);
+        if (iter != map_svr_num_to_sock.end())
         {
-            mapSvrNumToSock.erase(iter);
+            map_svr_num_to_sock.erase(iter);
         }
         return;
     }
 
-    std::map<int, int>::iterator iter = mapSvrNumToSock.find(nServiceNum);
-    if (iter != mapSvrNumToSock.end())
+    std::map<int, int>::iterator iter = map_svr_num_to_sock.find(service_num);
+    if (iter != map_svr_num_to_sock.end())
     {
         iter->second = sock;
     }
     else
     {
-        mapSvrNumToSock.insert(std::make_pair(nServiceNum, sock));
+        map_svr_num_to_sock.insert(std::make_pair(service_num, sock));
     }
 }
-std::vector<int> GetActiveSNSock()
+std::vector<int> get_active_service_sockets()
 {
-    std::vector<int> vecSock;
+    std::vector<int> socket_queue;
     int sock = -1;
-    CReadLock lockSock(mtxSvrNumToSock);
-    for (std::map<int, int>::iterator iter = mapSvrNumToSock.begin(); iter != mapSvrNumToSock.end(); iter++)
+    read_lock lock_sock(mtx_svr_num_to_sock);
+    for (std::map<int, int>::iterator iter = map_svr_num_to_sock.begin(); iter != map_svr_num_to_sock.end(); iter++)
     {
-        if (iter->second != INVALID_SOCKET)
+        if (iter->second != invalid_socket)
         {
-            vecSock.push_back(iter->second);
+            socket_queue.push_back(iter->second);
         }
     }
-    lockSock.unlock();
-    return vecSock;
+    lock_sock.unlock();
+    return socket_queue;
 }
 
 // 运行于主线程，分配socket到对应线程处理
-int FireReadEvent(int sock)
+int fire_read_event(int sock)
 {
-    int nThreadIndex = GetThreadIndex(sock);
-    PRINT_INFO("%s Tun %s,%d: FireReadEvent socketID %d ThreadID %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, sock, nThreadIndex);
-    std::unique_lock<std::mutex> lock(pMutexAry[nThreadIndex]);
-    pRecvSockAry[nThreadIndex].push_back(sock);
+    int thread_index = get_thread_index(sock);
+    lfrp_print_info("%s Tun %s,%d: fire_read_event socketID %d ThreadID %d\n", get_current_time_string(), __FUNCTION__, __LINE__, sock, thread_index);
+    std::unique_lock<std::mutex> lock(worker_mutexes[thread_index]);
+    receive_socket_queues[thread_index].push_back(sock);
     lock.unlock();
-    WorkerNotify(pCvAry[nThreadIndex], pMutexAry[nThreadIndex], pFlagAry[nThreadIndex], EPOLLIN);
+    worker_notify(worker_conditions[thread_index], worker_mutexes[thread_index], worker_flag_array[thread_index], EPOLLIN);
     return 0;
 }
 
 // 运行于主线程，是水平触发；运行于工作线程，是有数据要发送了
-int FireWriteEvent(int sock)
+int fire_write_event(int sock)
 {
-    int nThreadIndex = GetThreadIndex(sock);
-    PRINT_INFO("%s Tun %s,%d: FireWriteEvent socketID %d ThreadID %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, sock, nThreadIndex);
-    std::unique_lock<std::mutex> lock(pMutexAry[nThreadIndex]);
-    pSendSockAry[nThreadIndex].push_back(sock);
+    int thread_index = get_thread_index(sock);
+    lfrp_print_info("%s Tun %s,%d: fire_write_event socketID %d ThreadID %d\n", get_current_time_string(), __FUNCTION__, __LINE__, sock, thread_index);
+    std::unique_lock<std::mutex> lock(worker_mutexes[thread_index]);
+    send_socket_queues[thread_index].push_back(sock);
     lock.unlock();
-    WorkerNotify(pCvAry[nThreadIndex], pMutexAry[nThreadIndex], pFlagAry[nThreadIndex], EPOLLOUT);
+    worker_notify(worker_conditions[thread_index], worker_mutexes[thread_index], worker_flag_array[thread_index], EPOLLOUT);
     return 0;
 }
 
-int FireCloseEvent(int sock)
+int fire_close_event(int sock)
 {
-    int nThreadIndex = GetThreadIndex(sock);
-    PRINT_INFO("%s Tun %s,%d: FireCloseEvent socketID %d ThreadID %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, sock, nThreadIndex);
-    std::unique_lock<std::mutex> lock(pMutexAry[nThreadIndex]);
-    pCloseSockAry[nThreadIndex].push_back(sock);
+    int thread_index = get_thread_index(sock);
+    lfrp_print_info("%s Tun %s,%d: fire_close_event socketID %d ThreadID %d\n", get_current_time_string(), __FUNCTION__, __LINE__, sock, thread_index);
+    std::unique_lock<std::mutex> lock(worker_mutexes[thread_index]);
+    close_socket_queues[thread_index].push_back(sock);
     lock.unlock();
-    WorkerNotify(pCvAry[nThreadIndex], pMutexAry[nThreadIndex], pFlagAry[nThreadIndex], EPOLLERR);
+    worker_notify(worker_conditions[thread_index], worker_mutexes[thread_index], worker_flag_array[thread_index], EPOLLERR);
     return 0;
 }
 
 // 用于新socket线程不对应时，在工作线程转线程时使用
-int FireTransEvent(int sock)
+int fire_trans_event(int sock)
 {
-    int nThreadIndex = GetThreadIndex(sock);
-    PRINT_INFO("%s Tun %s,%d: FireTransEvent socketID %d ThreadID %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, sock, nThreadIndex);
-    std::unique_lock<std::mutex> lock(pMutexAry[nThreadIndex]);
-    pTransSockAry[nThreadIndex].push_back(sock);
+    int thread_index = get_thread_index(sock);
+    lfrp_print_info("%s Tun %s,%d: fire_trans_event socketID %d ThreadID %d\n", get_current_time_string(), __FUNCTION__, __LINE__, sock, thread_index);
+    std::unique_lock<std::mutex> lock(worker_mutexes[thread_index]);
+    transfer_socket_queues[thread_index].push_back(sock);
     lock.unlock();
-    WorkerNotify(pCvAry[nThreadIndex], pMutexAry[nThreadIndex], pFlagAry[nThreadIndex], EPOLL_CUSTOM_TRANS_EVENT);
+    worker_notify(worker_conditions[thread_index], worker_mutexes[thread_index], worker_flag_array[thread_index], lfrp_epoll_custom_trans_event);
     return 0;
 }
 
-int FireHeartBeatEvent(int sock)
+int fire_heartbeat_event(int sock)
 {
-    int nThreadIndex = GetThreadIndex(sock);
-    PRINT_INFO("%s Tun %s,%d: FireHeartBeatEvent socketID %d ThreadID %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, sock, nThreadIndex);
-    std::unique_lock<std::mutex> lock(pMutexAry[nThreadIndex]);
-    pHeartBeatSockAry[nThreadIndex].push_back(sock);
+    int thread_index = get_thread_index(sock);
+    lfrp_print_info("%s Tun %s,%d: fire_heartbeat_event socketID %d ThreadID %d\n", get_current_time_string(), __FUNCTION__, __LINE__, sock, thread_index);
+    std::unique_lock<std::mutex> lock(worker_mutexes[thread_index]);
+    heartbeat_socket_queues[thread_index].push_back(sock);
     lock.unlock();
-    WorkerNotify(pCvAry[nThreadIndex], pMutexAry[nThreadIndex], pFlagAry[nThreadIndex], EPOLL_CUSTOM_HEART_BEAT_EVENT);
+    worker_notify(worker_conditions[thread_index], worker_mutexes[thread_index], worker_flag_array[thread_index], lfrp_epoll_custom_heart_beat_event);
     return 0;
 }
 
-void SetBusWorkerCallBack(fnBusRead fnRead, fnBusWrite fnWrite, fnBusClose fnClose, fnBusTrans fnTrans, fnBusPostAccept fnPostAccept, fnBusTimer fnTimer)
+void set_bus_worker_callbacks(fn_bus_read fn_read, fn_bus_write fn_write, fn_bus_close fn_close, fn_bus_trans fn_trans, fn_bus_post_accept fn_post_accept, fn_bus_timer fn_timer)
 {
-    fnBusReadCallback = fnRead;
-    fnBusWriteCallback = fnWrite;
-    fnBusCloseCallback = fnClose;
-    fnBusTransCallback = fnTrans;
-    fnBusPostAcceptCallback = fnPostAccept;
-    fnBusTimerCallback = fnTimer;
+    fn_bus_read_callback = fn_read;
+    fn_bus_write_callback = fn_write;
+    fn_bus_close_callback = fn_close;
+    fn_bus_trans_callback = fn_trans;
+    fn_bus_post_accept_callback = fn_post_accept;
+    fn_bus_timer_callback = fn_timer;
 }
 
-int CloseSocketInstance(int nIndex, int sock)
+int close_socket_instance(int index, int sock)
 {
-    CLfrpSocket* pSocket = GetSockFromInstanceMap(sock);
-    if (pSocket)
+    lfrp_socket* socket_state = get_sock_from_instance_map(sock);
+    if (socket_state)
     {
-        CloseLfrpSocket(pSocket);
-        delete pSocket;
+        close_lfrp_socket(socket_state);
+        delete socket_state;
     }
     else
     {
         //close(sock);
-        AddDelayClose(sock);   // 延迟关闭，避免太早复用事件错乱
+        add_delay_close(sock);   // 延迟关闭，避免太早复用事件错乱
     }
     return 0;
 }
 
-void InitWorkerThreads()
+void init_worker_threads()
 {
     // 初始化epooll工作线程相关
-    unsigned int concurentThreadsSupported = std::thread::hardware_concurrency();
-    nThreadCount = concurentThreadsSupported;
-    //nThreadCount *= 2;      // 2倍CPU核数的线程
-    nThreadCount = nThreadCount > 8 ? nThreadCount / 2 : nThreadCount;  // todo, 测试时所有程序在一台机器上，减少线程数
+    unsigned int available_thread_count = std::thread::hardware_concurrency();
+    thread_count = available_thread_count;
+    //thread_count *= 2;      // 2倍CPU核数的线程
+    thread_count = thread_count > 8 ? thread_count / 2 : thread_count;  // todo, 测试时所有程序在一台机器上，减少线程数
 
-    pFlagAry = new int[nThreadCount];
-    memset(pFlagAry, 0, sizeof(int) * nThreadCount);
-    pRecvSockAry = new std::vector<int>[nThreadCount];
-    pSendSockAry = new std::vector<int>[nThreadCount];
-    pCloseSockAry = new std::vector<int>[nThreadCount];
-    pTransSockAry = new std::vector<int>[nThreadCount];
-    pHeartBeatSockAry = new std::vector<int>[nThreadCount];
-    pSeqMapAry = new CSeqMap[nThreadCount];
-    pThreadAry = new std::thread * [nThreadCount];
-    pMutexAry = new std::mutex[nThreadCount];
-    pCvAry = new std::condition_variable[nThreadCount];
-    for (size_t i = 0; i < nThreadCount; i++)
+    worker_flag_array = new int[thread_count];
+    memset(worker_flag_array, 0, sizeof(int) * thread_count);
+    receive_socket_queues = new std::vector<int>[thread_count];
+    send_socket_queues = new std::vector<int>[thread_count];
+    close_socket_queues = new std::vector<int>[thread_count];
+    transfer_socket_queues = new std::vector<int>[thread_count];
+    heartbeat_socket_queues = new std::vector<int>[thread_count];
+    sequence_maps = new sequence_map[thread_count];
+    worker_threads = new std::thread * [thread_count];
+    worker_mutexes = new std::mutex[thread_count];
+    worker_conditions = new std::condition_variable[thread_count];
+    for (size_t i = 0; i < thread_count; i++)
     {
-        pThreadAry[i] = new std::thread(EpollWorker, i);
+        worker_threads[i] = new std::thread(epoll_worker, i);
     }
 
-    epollfd = epoll_create(5);
+    epoll_fd = epoll_create(5);
 
     // 创建管道
     int ret;
-    if ((ret = pipe(pipefd)) < 0)
+    if ((ret = pipe(pipe_fds)) < 0)
     {
-        PRINT_ERROR("%s Tun %s,%d: create pipe fail: ret %d errno %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, ret, errno);
+        lfrp_print_error("%s Tun %s,%d: create pipe fail: ret %d errno %d\n", get_current_time_string(), __FUNCTION__, __LINE__, ret, errno);
         return;
     }
     
     struct epoll_event ev;
     ev.events = EPOLLIN | EPOLLET;
-    ev.data.fd = pipefd[0];
-    if (epoll_ctl(epollfd, EPOLL_CTL_ADD, pipefd[0], &ev) < 0) {
-        PRINT_ERROR("%s Tun %s,%d: add pipe to epoll error\n", GetCurTimeStr(), __FUNCTION__, __LINE__);
+    ev.data.fd = pipe_fds[0];
+    if (epoll_ctl(epoll_fd, EPOLL_CTL_ADD, pipe_fds[0], &ev) < 0) {
+        lfrp_print_error("%s Tun %s,%d: add pipe to epoll error\n", get_current_time_string(), __FUNCTION__, __LINE__);
         return;
     }
 
-    InitTimer(epollfd);
+    init_timer(epoll_fd);
 }
 
-void ExitWorkerThreads()
+void exit_worker_threads()
 {
-    EpollDeleteEvent(epollfd, timerfd, DEFAULT_EPOLL_STAT);
-    EpollDeleteEvent(epollfd, pipefd[0], DEFAULT_EPOLL_STAT);
-    bExitPorcess = true;
+    epoll_delete_event(epoll_fd, timer_fd, lfrp_default_epoll_stat);
+    epoll_delete_event(epoll_fd, pipe_fds[0], lfrp_default_epoll_stat);
+    exit_requested = true;
 
-    // todo,通过FireHeartBeatEvent和FireConnectEvent来关闭所有工作线程
+    // todo,通过fire_heartbeat_event和fire_connect_event来关闭所有工作线程
 }
 
-void EpollWorker(int nIndex)
+void epoll_worker(int index)
 {
     while (true)
     {
-        WorkerWait(pCvAry[nIndex], pMutexAry[nIndex], pFlagAry[nIndex]);
-        if (bExitPorcess)
+        worker_wait(worker_conditions[index], worker_mutexes[index], worker_flag_array[index]);
+        if (exit_requested)
         {
             return;
         }
-        PRINT_INFO("%s %s,%d: EpollWorker worker thread %d with flag 0x%x\n", GetCurTimeStr(), __FUNCTION__, __LINE__, nIndex, pFlagAry[nIndex]);
+        lfrp_print_info("%s %s,%d: epoll_worker worker thread %d with flag 0x%x\n", get_current_time_string(), __FUNCTION__, __LINE__, index, worker_flag_array[index]);
 
         // 针对Cli在accept后FireTrans，在AddEpoll后FireRead，有顺序要求，如果不拷贝出来，在前一个EPOLLIN处理中会循环取了Read先做，再下一个循环做trans不对
         // 所以当此循环只处理已收到的内容，且跟循环处理倒序拷贝，避免拷贝完trans队列后read队列前，同时写入一个trans和read，致使read被先执行了
         // Close具有优先权，所有也比读写晚拷贝，跟trans优先一样
-        std::vector<int> vecTrans;
-        std::vector<int> vecRead;
-        std::vector<int> vecWrite;
-        std::vector<int> vecClose;
-        std::vector<int> vecHB;
-        std::unique_lock<std::mutex> lock(pMutexAry[nIndex]);
-        int nFlag = pFlagAry[nIndex];
-        pFlagAry[nIndex] = 0;
+        std::vector<int> pending_transfers;
+        std::vector<int> pending_reads;
+        std::vector<int> pending_writes;
+        std::vector<int> pending_closes;
+        std::vector<int> pending_heartbeats;
+        std::unique_lock<std::mutex> lock(worker_mutexes[index]);
+        int worker_flag = worker_flag_array[index];
+        worker_flag_array[index] = 0;
 
-        if (nFlag & EPOLL_CUSTOM_HEART_BEAT_EVENT)
+        if (worker_flag & lfrp_epoll_custom_heart_beat_event)
         {
-            vecHB.insert(vecHB.end(), pHeartBeatSockAry[nIndex].begin(), pHeartBeatSockAry[nIndex].end());
-            pHeartBeatSockAry[nIndex].clear();
+            pending_heartbeats.insert(pending_heartbeats.end(), heartbeat_socket_queues[index].begin(), heartbeat_socket_queues[index].end());
+            heartbeat_socket_queues[index].clear();
         }
 
-        if (nFlag & EPOLLOUT)
+        if (worker_flag & EPOLLOUT)
         {
-            vecWrite.insert(vecWrite.end(), pSendSockAry[nIndex].begin(), pSendSockAry[nIndex].end());
-            pSendSockAry[nIndex].clear();
+            pending_writes.insert(pending_writes.end(), send_socket_queues[index].begin(), send_socket_queues[index].end());
+            send_socket_queues[index].clear();
         }
 
-        if (nFlag & EPOLLIN)
-        { // 加上条件，避免FireReadEvent时先加入SockAry还没设置flag，进入此函数会清掉了SockAry，但实际由于没有flag并没执行，导致丢失事件
-            vecRead.insert(vecRead.end(), pRecvSockAry[nIndex].begin(), pRecvSockAry[nIndex].end());
-            pRecvSockAry[nIndex].clear();
+        if (worker_flag & EPOLLIN)
+        { // 加上条件，避免fire_read_event时先加入SockAry还没设置flag，进入此函数会清掉了SockAry，但实际由于没有flag并没执行，导致丢失事件
+            pending_reads.insert(pending_reads.end(), receive_socket_queues[index].begin(), receive_socket_queues[index].end());
+            receive_socket_queues[index].clear();
         }
 
-        if (nFlag & EPOLLERR)
+        if (worker_flag & EPOLLERR)
         {
-            vecClose.insert(vecClose.end(), pCloseSockAry[nIndex].begin(), pCloseSockAry[nIndex].end());
-            pCloseSockAry[nIndex].clear();
+            pending_closes.insert(pending_closes.end(), close_socket_queues[index].begin(), close_socket_queues[index].end());
+            close_socket_queues[index].clear();
         }
 
-        if (nFlag & EPOLL_CUSTOM_TRANS_EVENT)
+        if (worker_flag & lfrp_epoll_custom_trans_event)
         {
-            vecTrans.insert(vecTrans.end(), pTransSockAry[nIndex].begin(), pTransSockAry[nIndex].end());
-            pTransSockAry[nIndex].clear();
+            pending_transfers.insert(pending_transfers.end(), transfer_socket_queues[index].begin(), transfer_socket_queues[index].end());
+            transfer_socket_queues[index].clear();
         }
         lock.unlock();
 
         // 收了第一组包后转过来，需要把第一组包处理完，可能包含数据包，在后续循环再处理EPOLLIN读新数据
-        if (nFlag & EPOLL_CUSTOM_TRANS_EVENT)
+        if (worker_flag & lfrp_epoll_custom_trans_event)
         {
-            for (size_t i = 0; i < vecTrans.size(); i++)
+            for (size_t i = 0; i < pending_transfers.size(); i++)
             {
-                int sock = vecTrans[i];
-                if (fnBusTransCallback)
+                int sock = pending_transfers[i];
+                if (fn_bus_trans_callback)
                 {
-                    fnBusTransCallback(nIndex, sock, nullptr);
+                    fn_bus_trans_callback(index, sock, nullptr);
                 }
             }
         }
 
         // 收到读消息
-        if (nFlag & EPOLLIN) // 这里可以不用锁判断，因为只有这个条件里面才会清除标志
+        if (worker_flag & EPOLLIN) // 这里可以不用锁判断，因为只有这个条件里面才会清除标志
         {
-            for (size_t i = 0; i < vecRead.size(); i++)
+            for (size_t i = 0; i < pending_reads.size(); i++)
             {
-                int sock = vecRead[i];
+                int sock = pending_reads[i];
                 // 新连接正在转对应线程处理，但一开始按照socketID对应的线程还收到触发了，不要收数据，直接转到对应线程
                 // 因为只会在socketID线程分配好，再次进入时不收数据，就不会影响ServiceNumber工作线程的接收顺序，即第一批包只在socketID线程收完，后续都换SN线程收
-                if (GetThreadIndex(sock) != nIndex)
+                if (get_thread_index(sock) != index)
                 { // 直接中转读触发状态到SN对应线程，未读数据
-                    FireReadEvent(sock);
+                    fire_read_event(sock);
                 }
                 else
                 {
-                    EpollReadET(nIndex, sock, fnBusReadCallback, fnBusCloseCallback);
+                    epoll_read_et(index, sock, fn_bus_read_callback, fn_bus_close_callback);
                 }
             }
         }
-        /*else */if (nFlag & EPOLLOUT)
+        /*else */if (worker_flag & EPOLLOUT)
         {
-            for (size_t i = 0; i < vecWrite.size(); i++)
+            for (size_t i = 0; i < pending_writes.size(); i++)
             {
-                int sock = vecWrite[i];
-                if (fnBusWriteCallback)
+                int sock = pending_writes[i];
+                if (fn_bus_write_callback)
                 {
-                    fnBusWriteCallback(nIndex, sock);
+                    fn_bus_write_callback(index, sock);
                 }
             }
         }
-        /*else */if (nFlag & EPOLLERR)
+        /*else */if (worker_flag & EPOLLERR)
         {
-            for (size_t i = 0; i < vecClose.size(); i++)
+            for (size_t i = 0; i < pending_closes.size(); i++)
             {
-                int sock = vecClose[i];
-                if (fnBusCloseCallback)
+                int sock = pending_closes[i];
+                if (fn_bus_close_callback)
                 {
-                    // todo, socket复用读写问题不大，但是复用close就会导致新实例被关闭，这个关闭事件要带时间？需要上面带回调把读写中CloseLfrpSocket的时候清除vecClose中的？
+                    // todo, socket复用读写问题不大，但是复用close就会导致新实例被关闭，这个关闭事件要带时间？需要上面带回调把读写中close_lfrp_socket的时候清除pending_closes中的？
                     // 现在只能靠延迟关闭，至少不用走网络链路，时间还可控点
-                    PRINT_INFO("%s %s,%d: EpollWorker worker thread %d prepare to close socketID %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, nIndex, sock);
-                    fnBusCloseCallback(nIndex, sock);
+                    lfrp_print_info("%s %s,%d: epoll_worker worker thread %d prepare to close socketID %d\n", get_current_time_string(), __FUNCTION__, __LINE__, index, sock);
+                    fn_bus_close_callback(index, sock);
                 }
             }
         }
 
         // 收到心跳事件
-        if (nFlag & EPOLL_CUSTOM_HEART_BEAT_EVENT)
+        if (worker_flag & lfrp_epoll_custom_heart_beat_event)
         {
-            for (size_t i = 0; i < vecHB.size(); i++)
+            for (size_t i = 0; i < pending_heartbeats.size(); i++)
             {
-                int sock = vecHB[i];
-                SendSNHeartBeat(sock);
+                int sock = pending_heartbeats[i];
+                send_service_heartbeat(sock);
             }
         }
     }
 }
 
-int mainEpoll(int epollfd, SOCKET& sockListen)
+int main_epoll(int epoll_fd, socket_handle& listening_socket)
 {
     /*
-    EPOLLIN ：表示对应的文件描述符可以读（包括对端SOCKET正常关闭）；
+    EPOLLIN ：表示对应的文件描述符可以读（包括对端socket_handle正常关闭）；
     EPOLLOUT：表示对应的文件描述符可以写；
     EPOLLPRI：表示对应的文件描述符有紧急的数据可读（这里应该表示有带外数据到来）；
     EPOLLERR：表示对应的文件描述符发生错误；
@@ -791,104 +791,104 @@ int mainEpoll(int epollfd, SOCKET& sockListen)
     EPOLLET： 将EPOLL设为边缘触发(Edge Triggered)模式，这是相对于水平触发(Level Triggered)来说的。
     EPOLLONESHOT：只监听一次事件，当监听完这次事件之后，如果还需要继续监听这个socket的话，需要再次把这个socket加入到EPOLL队列里
     */
-    /*PRINT_ERROR("%s EPOLLIN %x, EPOLLOUT %x, EPOLLPRI %x, EPOLLERR %x, EPOLLRDHUP %x, EPOLLET %x, EPOLLONESHOT %x\n", \
-        GetCurTimeStr(), EPOLLIN, EPOLLOUT, EPOLLPRI, EPOLLERR, EPOLLRDHUP, EPOLLET, EPOLLONESHOT);*/
+    /*lfrp_print_error("%s EPOLLIN %x, EPOLLOUT %x, EPOLLPRI %x, EPOLLERR %x, EPOLLRDHUP %x, EPOLLET %x, EPOLLONESHOT %x\n", \
+        get_current_time_string(), EPOLLIN, EPOLLOUT, EPOLLPRI, EPOLLERR, EPOLLRDHUP, EPOLLET, EPOLLONESHOT);*/
 
-    int nRet = 0;
-    epoll_event events[MAX_EPOLL_EVENT];
+    int result = 0;
+    epoll_event events[lfrp_max_epoll_event];
     while (true)
     {
-        int ret = epoll_wait(epollfd, events, MAX_EPOLL_EVENT, -1);
+        int ret = epoll_wait(epoll_fd, events, lfrp_max_epoll_event, -1);
         if (ret < 0)
         {
-            PRINT_ERROR("epoll_wait failure ret %d error %d\n", ret, errno);
-            nRet = -1;
+            lfrp_print_error("epoll_wait failure ret %d error %d\n", ret, errno);
+            result = -1;
             break;
         }
-        EpollRunET(epollfd, events, ret, sockListen, FireReadEvent, FireWriteEvent, FireCloseEvent);
+        epoll_run_et(epoll_fd, events, ret, listening_socket, fire_read_event, fire_write_event, fire_close_event);
     }
-    return nRet;
+    return result;
 }
 
-bool EpollMoveSendPack(CLfrpSocket* pSrcSocket, CLfrpSocket* pDesSocket)
+bool epoll_move_send_packet(lfrp_socket* source_socket, lfrp_socket* destination_socket)
 {
-    bool bDestSend = false;
-    if (pSrcSocket->nBufLen >= pSrcSocket->nPackLen && pSrcSocket->nPackLen > 0)
+    bool send_to_destination = false;
+    if (source_socket->buffered_length >= source_socket->packet_length && source_socket->packet_length > 0)
     {
-        if (pDesSocket)
+        if (destination_socket)
         {
-            CSendBuffer buf;
-            buf.nLen = pSrcSocket->nPackLen;
-            buf.pBuffer = new char[pSrcSocket->nPackLen];
-            FetchOnePack(pSrcSocket, buf.pBuffer);
-            pDesSocket->vecSendBuf.push_back(buf);
-            //pair.pVistor->Op = OP_WRITE;
-            bDestSend = true;
+            send_buffer buf;
+            buf.byte_length = source_socket->packet_length;
+            buf.buffer_ptr = new char[source_socket->packet_length];
+            fetch_one_packet(source_socket, buf.buffer_ptr);
+            destination_socket->send_queue.push_back(buf);
+            //pair.visitor_side->Op = lfrp_op_write;
+            send_to_destination = true;
 
-            int nType, nPakLen, nSocketID, nSeq;
-            GetInfoFromBuf(buf, nType, nPakLen, nSocketID, nSeq);
-            PRINT_INFO("%s %s,%d: socketID %d trans pack from sockID %d to sockID %d type %d size %d seq %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, \
-                nSocketID, pSrcSocket->sock, pDesSocket->sock, nType, nPakLen, nSeq);
+            int type_code, payload_packet_length, socket_id, sequence;
+            get_info_from_buffer(buf, type_code, payload_packet_length, socket_id, sequence);
+            lfrp_print_info("%s %s,%d: socketID %d trans pack from sockID %d to sockID %d type %d size %d seq %d\n", get_current_time_string(), __FUNCTION__, __LINE__, \
+                socket_id, source_socket->sock, destination_socket->sock, type_code, payload_packet_length, sequence);
 
             // 如果源有多个数据包，一次转过去
-            ParsePackHeader(pSrcSocket);
-            if (pSrcSocket->nType >= PACK_TYPE_DATA_BEG && pSrcSocket->nType <= PACK_TYPE_DATA_END)
+            parse_packet_header(source_socket);
+            if (source_socket->type_code >= packet_type_data_begin && source_socket->type_code <= packet_type_data_end)
             {
-                //MoveSendPack(pSrcSocket, pDesSocket); // nop
+                //move_send_packet(source_socket, destination_socket); // nop
             }
-            else if (pSrcSocket->nType >= PACK_TYPE_TUN_BEG && pSrcSocket->nType <= PACK_TYPE_TUN_END)
+            else if (source_socket->type_code >= packet_type_tunnel_begin && source_socket->type_code <= packet_type_tunnel_end)
             {
-                //MoveSendPack(pSrcSocket, pDesSocket); // nop
+                //move_send_packet(source_socket, destination_socket); // nop
             }
-            else if (pSrcSocket->nType == PACK_TYPE_HEART_BEAT)
+            else if (source_socket->type_code == packet_type_heartbeat)
             { // 中间如果有心跳包，取掉包进下一个循环
-                DropOnePack(pSrcSocket);
-                ParsePackHeader(pSrcSocket);
-                //MoveSendPack(pSrcSocket, pDesSocket); // nop
+                drop_one_packet(source_socket);
+                parse_packet_header(source_socket);
+                //move_send_packet(source_socket, destination_socket); // nop
             }
         }
     }
-    return bDestSend;
+    return send_to_destination;
 }
 
-int GetNextSeq(int nIndex, SeqEnum nType, int nSocketID)
+int get_next_sequence(int index, sequence_kind type_code, int socket_id)
 {
     // 无效连接或者刚开始连接Seq都为0
-    if (nSocketID == INVALID_SOCKET)
+    if (socket_id == invalid_socket)
     {
         return 0;
     }
 
-    int nRetSeq = 0;
-    CSeqMap::iterator iter = pSeqMapAry[nIndex].find(nSocketID);
-    if (iter == pSeqMapAry[nIndex].end())
+    int result_sequence = 0;
+    sequence_map::iterator iter = sequence_maps[index].find(socket_id);
+    if (iter == sequence_maps[index].end())
     {
-        int nSeqBeg = 0;
-        if (nType == SEQ_CLIENT)
+        int sequence_start = 0;
+        if (type_code == seq_client)
         {
-            nSeqBeg = SEQ_CLIENT_BEG;
+            sequence_start = lfrp_seq_client_beg;
         }
         else
         {
-            nSeqBeg = SEQ_SERVER_BEG;
+            sequence_start = lfrp_seq_server_beg;
         }
-        nRetSeq = nSeqBeg;
-        pSeqMapAry[nIndex].insert(std::make_pair(nSocketID, nSeqBeg + 1));
+        result_sequence = sequence_start;
+        sequence_maps[index].insert(std::make_pair(socket_id, sequence_start + 1));
     }
     else
     {
-        nRetSeq = iter->second;
+        result_sequence = iter->second;
         iter->second++;
     }
-    return nRetSeq;
+    return result_sequence;
 }
 
-void RemoveSeqKey(int nIndex, int nSocketID)
+void remove_sequence_key(int index, int socket_id)
 {
-    CSeqMap::iterator iter = pSeqMapAry[nIndex].find(nSocketID);
-    if (iter != pSeqMapAry[nIndex].end())
+    sequence_map::iterator iter = sequence_maps[index].find(socket_id);
+    if (iter != sequence_maps[index].end())
     {
-        pSeqMapAry[nIndex].erase(iter);
+        sequence_maps[index].erase(iter);
     }
 }
 
@@ -896,200 +896,200 @@ void RemoveSeqKey(int nIndex, int nSocketID)
 /*
 *  connect相关，指的是Cli和Svr连接Tun部分的connect管理
 */
-std::vector<int> vecServieNumber;
-std::vector<int> vecConnectSN;
-std::condition_variable cvConnect;
-std::mutex mtxConnect;
-int nFlagConnect = 0;
-void ConnectWorker(const char* pIPAddr, int nPort)
+std::vector<int> service_numbers;
+std::vector<int> pending_service_connections;
+std::condition_variable cv_connect;
+std::mutex mtx_connect;
+int connect_flag = 0;
+void connect_worker(const char* ip_addr, int port)
 {
-    vecConnectSN = vecServieNumber;
+    pending_service_connections = service_numbers;
     while (true)
     {
-        WorkerWait(cvConnect, mtxConnect, nFlagConnect);
-        if (bExitPorcess)
+        worker_wait(cv_connect, mtx_connect, connect_flag);
+        if (exit_requested)
         {
             return;
         }
-        PRINT_INFO("%s %s,%d: ConnectWorker thread process %d connect count\n", GetCurTimeStr(), __FUNCTION__, __LINE__, vecConnectSN.size());
-        nFlagConnect = 0;
+        lfrp_print_info("%s %s,%d: connect_worker thread process %d connect count\n", get_current_time_string(), __FUNCTION__, __LINE__, pending_service_connections.size());
+        connect_flag = 0;
 
-        std::unique_lock<std::mutex> lock(mtxConnect);
-        std::vector<int> vecTmpConnect = vecConnectSN;
-        vecConnectSN.clear();
+        std::unique_lock<std::mutex> lock(mtx_connect);
+        std::vector<int> pending_connection_batch = pending_service_connections;
+        pending_service_connections.clear();
         lock.unlock();
 
-        for (size_t i = 0; i < vecTmpConnect.size(); i++)
+        for (size_t i = 0; i < pending_connection_batch.size(); i++)
         {
-            int nServiceNum = vecTmpConnect[i];
-            struct sockaddr_in clientService;
-            int nRet = 0;
-            int sock = INVALID_SOCKET;
-            CLfrpSocket* pSocket = new CLfrpSocket;
-            if (pSocket)
+            int service_num = pending_connection_batch[i];
+            struct sockaddr_in client_service;
+            int result = 0;
+            int sock = invalid_socket;
+            lfrp_socket* socket_state = new lfrp_socket;
+            if (socket_state)
             {
-                pSocket->nServiceNumber = nServiceNum;
-                if (PreConnectSocket(pSocket->sock, pIPAddr, nPort) != 0)
+                socket_state->service_number = service_num;
+                if (pre_connect_socket(socket_state->sock, ip_addr, port) != 0)
                 {
-                    pSocket->sock = INVALID_SOCKET;
-                    PRINT_ERROR("%s connect() Tun Failed: %d\n", GetCurTimeStr(), WSAGetLastError());
+                    socket_state->sock = invalid_socket;
+                    lfrp_print_error("%s connect() Tun Failed: %d\n", get_current_time_string(), get_last_socket_error());
                 }
                 else
                 {
-                    PRINT_INFO("%s %s,%d: ConnectWorker connect SocketID %d ServiceNumber %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, pSocket->sock, pSocket->nServiceNumber);
+                    lfrp_print_info("%s %s,%d: connect_worker connect SocketID %d ServiceNumber %d\n", get_current_time_string(), __FUNCTION__, __LINE__, socket_state->sock, socket_state->service_number);
                     // 先把sock放到全局环境
-                    sock = pSocket->sock;
-                    AddSockToInstanceMap(sock, pSocket);    // 添加到实例，这里务必比SvrWrite先完成
-                    SetServiceNum(sock, nServiceNum);
-                    SetSockBySN(nServiceNum, sock);         // 设置SN到sock用于管理重连，这里务必比SvrWrite先完成
+                    sock = socket_state->sock;
+                    add_sock_to_instance_map(sock, socket_state);    // 添加到实例，这里务必比server_write先完成
+                    set_service_number(sock, service_num);
+                    set_socket_by_service_number(service_num, sock);         // 设置SN到sock用于管理重连，这里务必比server_write先完成
 
                     // 实际连接
-                    int nRet = ProcssConnectSocket(pSocket->sock, pIPAddr, nPort);
-                    nRet = EpollPostConnectSocket(epollfd, pSocket->sock, pIPAddr, nPort, nRet);
-                    if (nRet < 0)
+                    int result = process_connect_socket(socket_state->sock, ip_addr, port);
+                    result = epoll_post_connect_socket(epoll_fd, socket_state->sock, ip_addr, port, result);
+                    if (result < 0)
                     {
-                        PRINT_ERROR("%s %s,%d: EpollPostConnectSocket error: %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, nRet);
-                        SetSockBySN(nServiceNum, INVALID_SOCKET);
-                        CloseLfrpSocket(pSocket);
-                        delete pSocket;
-                        sock = INVALID_SOCKET;
+                        lfrp_print_error("%s %s,%d: epoll_post_connect_socket error: %d\n", get_current_time_string(), __FUNCTION__, __LINE__, result);
+                        set_socket_by_service_number(service_num, invalid_socket);
+                        close_lfrp_socket(socket_state);
+                        delete socket_state;
+                        sock = invalid_socket;
                     }
                     else
                     {
-                        FireTransEvent(sock);                   // 等待可写后，避免可写先完成，这里发个事件
+                        fire_trans_event(sock);                   // 等待可写后，避免可写先完成，这里发个事件
                     }
                 }
             }
             
-            if (sock == INVALID_SOCKET)
+            if (sock == invalid_socket)
             {
-                //FireConnectEvent(nServiceNum);
-                AddDelayReConnect(nServiceNum);
+                //fire_connect_event(service_num);
+                add_delayed_reconnect(service_num);
             }
         }
     }
 }
-int FireConnectEvent(int nServiceNum)
+int fire_connect_event(int service_num)
 {
-    if (nServiceNum != -1)
+    if (service_num != -1)
     {
-        std::unique_lock<std::mutex> lock(mtxConnect);
-        vecConnectSN.push_back(nServiceNum);
+        std::unique_lock<std::mutex> lock(mtx_connect);
+        pending_service_connections.push_back(service_num);
         lock.unlock();
     }
-    WorkerNotify(cvConnect, mtxConnect, nFlagConnect, 1);
+    worker_notify(cv_connect, mtx_connect, connect_flag, 1);
 
     return 0;
 }
 
-int AddDelayReConnect(int nServiceNum)
+int add_delayed_reconnect(int service_num)
 {
-    unsigned int uSec = GetCurSecond();
-    std::unique_lock<std::mutex> lock(mtxReConnect);
-    std::map<int, unsigned int>::iterator iter = mapServiceNumToTime.find(nServiceNum);
-    if (iter != mapServiceNumToTime.end())
+    unsigned int now_seconds = get_current_seconds();
+    std::unique_lock<std::mutex> lock(mtx_re_connect);
+    std::map<int, unsigned int>::iterator iter = map_service_num_to_time.find(service_num);
+    if (iter != map_service_num_to_time.end())
     {
-        iter->second = uSec;
+        iter->second = now_seconds;
     }
     else
     {
-        mapServiceNumToTime.insert(std::make_pair(nServiceNum, uSec));
+        map_service_num_to_time.insert(std::make_pair(service_num, now_seconds));
     }
     return 0;
 }
 
-int FireDelayReConnect()
+int fire_delayed_reconnect()
 {
-    unsigned int uSec = GetCurSecond();
+    unsigned int now_seconds = get_current_seconds();
     // 找出超过5秒的重连
-    std::unique_lock<std::mutex> lock(mtxReConnect);
-    std::map<int, unsigned int> mapTmp = mapServiceNumToTime;
-    for (std::map<int, unsigned int>::iterator iter = mapServiceNumToTime.begin(); iter != mapServiceNumToTime.end(); iter++)
+    std::unique_lock<std::mutex> lock(mtx_re_connect);
+    std::map<int, unsigned int> map_tmp = map_service_num_to_time;
+    for (std::map<int, unsigned int>::iterator iter = map_service_num_to_time.begin(); iter != map_service_num_to_time.end(); iter++)
     {
-        if (uSec - iter->second >= 5)
+        if (now_seconds - iter->second >= 5)
         {
-            mapTmp.insert(std::make_pair(iter->first, iter->second));
+            map_tmp.insert(std::make_pair(iter->first, iter->second));
         }
     }
     
-    for (std::map<int, unsigned int>::iterator iter = mapTmp.begin(); iter != mapTmp.end(); iter++)
+    for (std::map<int, unsigned int>::iterator iter = map_tmp.begin(); iter != map_tmp.end(); iter++)
     {
-        std::map<int, unsigned int>::iterator iterTmp = mapServiceNumToTime.find(iter->first);
-        if (iterTmp != mapServiceNumToTime.end())
+        std::map<int, unsigned int>::iterator iter_tmp = map_service_num_to_time.find(iter->first);
+        if (iter_tmp != map_service_num_to_time.end())
         {
-            mapServiceNumToTime.erase(iterTmp);
+            map_service_num_to_time.erase(iter_tmp);
         }
     }
     lock.unlock();
 
-    for (std::map<int, unsigned int>::iterator iter = mapTmp.begin(); iter != mapTmp.end(); iter++)
+    for (std::map<int, unsigned int>::iterator iter = map_tmp.begin(); iter != map_tmp.end(); iter++)
     {
-        FireConnectEvent(iter->first);
+        fire_connect_event(iter->first);
     }
 
     return 0;
 }
 
-int AddDelayClose(int sock)
+int add_delay_close(int sock)
 {
-    unsigned int uSec = GetCurSecond();
-    PRINT_INFO("%s %s,%d: add delay close socketID %d at second %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, sock, uSec);
-    std::unique_lock<std::mutex> lock(mtxDelayClose);
-    std::map<int, unsigned int>::iterator iter = mapCloseSockToTime.find(sock);
-    if (iter != mapCloseSockToTime.end())
+    unsigned int now_seconds = get_current_seconds();
+    lfrp_print_info("%s %s,%d: add delay close socketID %d at second %d\n", get_current_time_string(), __FUNCTION__, __LINE__, sock, now_seconds);
+    std::unique_lock<std::mutex> lock(mtx_delay_close);
+    std::map<int, unsigned int>::iterator iter = map_close_sock_to_time.find(sock);
+    if (iter != map_close_sock_to_time.end())
     {
-        iter->second = uSec;
+        iter->second = now_seconds;
     }
     else
     {
-        mapCloseSockToTime.insert(std::make_pair(sock, uSec));
+        map_close_sock_to_time.insert(std::make_pair(sock, now_seconds));
     }
     return 0;
 }
 
-int FireDelayClose()
+int fire_delay_close()
 {
-    unsigned int uSec = GetCurSecond();
+    unsigned int now_seconds = get_current_seconds();
     // 找出超过3秒的关闭sock句柄
-    std::vector<int> vecSock;
-    std::unique_lock<std::mutex> lock(mtxDelayClose);
-    for (std::map<int, unsigned int>::iterator iter = mapCloseSockToTime.begin(); iter != mapCloseSockToTime.end(); iter++)
+    std::vector<int> socket_queue;
+    std::unique_lock<std::mutex> lock(mtx_delay_close);
+    for (std::map<int, unsigned int>::iterator iter = map_close_sock_to_time.begin(); iter != map_close_sock_to_time.end(); iter++)
     {
         // 延迟几秒即可，太长影响socket复用
         // todo, 这个时间需要根据系统空闲度确定，如果太堵需要设置较高；
         // 复用主要影响是老sock事件比如close影响新的导致关闭，可以通过事件加时间来区分，但目前通过延迟关闭也可以简单点
-        if (uSec - iter->second >= DELAY_CLOSE_SECOND)
+        if (now_seconds - iter->second >= lfrp_delay_close_second)
         {
-            vecSock.push_back(iter->first);
+            socket_queue.push_back(iter->first);
         }
     }
 
-    for (std::vector<int>::iterator iter = vecSock.begin(); iter != vecSock.end(); iter++)
+    for (std::vector<int>::iterator iter = socket_queue.begin(); iter != socket_queue.end(); iter++)
     {
-        std::map<int, unsigned int>::iterator iterMap = mapCloseSockToTime.find(*iter);
-        if (iterMap != mapCloseSockToTime.end())
+        std::map<int, unsigned int>::iterator iter_map = map_close_sock_to_time.find(*iter);
+        if (iter_map != map_close_sock_to_time.end())
         {
-            mapCloseSockToTime.erase(iterMap);
+            map_close_sock_to_time.erase(iter_map);
         }
     }
     lock.unlock();
 
     // 先主线程直接关闭，后续再考虑性能优化
-    for (std::vector<int>::iterator iter = vecSock.begin(); iter != vecSock.end(); iter++)
+    for (std::vector<int>::iterator iter = socket_queue.begin(); iter != socket_queue.end(); iter++)
     {
-        PRINT_INFO("%s %s,%d: add delay close socketID %d at second %d\n", GetCurTimeStr(), __FUNCTION__, __LINE__, *iter, uSec);
+        lfrp_print_info("%s %s,%d: add delay close socketID %d at second %d\n", get_current_time_string(), __FUNCTION__, __LINE__, *iter, now_seconds);
         close(*iter);
     }
 
     return 0;
 }
 
-void InitTimer(int epollfd)
+void init_timer(int epoll_fd)
 {
     // 创建一个定时器文件描述符
-    //timerfd = timerfd_create(CLOCK_REALTIME, 0);
-    timerfd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK);
-    if (timerfd < 0) {
+    //timer_fd = timerfd_create(CLOCK_REALTIME, 0);
+    timer_fd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK);
+    if (timer_fd < 0) {
         perror("timerfd_create error");
         exit(1);
     }
@@ -1100,50 +1100,50 @@ void InitTimer(int epollfd)
     ts.it_value.tv_nsec = 0;
     ts.it_interval.tv_sec = 1; //时间间隔
     ts.it_interval.tv_nsec = 0;
-    timerfd_settime(timerfd, 0, &ts, NULL);
+    timerfd_settime(timer_fd, 0, &ts, NULL);
 
     // 将定时器文件描述符加入到epoll监听列表中
     struct epoll_event ev;
     ev.events = EPOLLIN;
-    ev.data.fd = timerfd;
-    epoll_ctl(epollfd, EPOLL_CTL_ADD, timerfd, &ev);
+    ev.data.fd = timer_fd;
+    epoll_ctl(epoll_fd, EPOLL_CTL_ADD, timer_fd, &ev);
 }
 
-int CommTimer()
+int common_timer()
 {
     uint64_t exp = 0;
-    int ret = read(timerfd, &exp, sizeof(uint64_t));
+    int ret = read(timer_fd, &exp, sizeof(uint64_t));
     if (ret != sizeof(uint64_t))
     {
-        PRINT_ERROR("%s %s,%d: CommTimer error\n", GetCurTimeStr(), __FUNCTION__, __LINE__);
+        lfrp_print_error("%s %s,%d: common_timer error\n", get_current_time_string(), __FUNCTION__, __LINE__);
     }
     else
     {
-        PRINT_INFO("%s %s,%d: CommTimer %lu\n", GetCurTimeStr(), __FUNCTION__, __LINE__, exp);
+        lfrp_print_info("%s %s,%d: common_timer %lu\n", get_current_time_string(), __FUNCTION__, __LINE__, exp);
     }
 
-    FireDelayReConnect();
-    FireDelayClose();
+    fire_delayed_reconnect();
+    fire_delay_close();
     return 0;
 }
 
-int SendSNHeartBeat(int sock)
+int send_service_heartbeat(int sock)
 {
-    int nServiceNum = GetServiceNum(sock);
-    int nSNSock = GetSockBySN(nServiceNum);
-    if (nSNSock == sock)
+    int service_num = get_service_number(sock);
+    int service_socket = get_socket_by_service_number(service_num);
+    if (service_socket == sock)
     { // 处理通道心跳
-        CLfrpSocket* pSock = GetSockFromInstanceMap(sock);
-        if (pSock)
+        lfrp_socket* socket_ptr = get_sock_from_instance_map(sock);
+        if (socket_ptr)
         {
-            CSendBuffer buf;
-            MakeHeartBeatPack(buf);
-            pSock->vecSendBuf.push_back(buf);
-            FireWriteEvent(sock);
+            send_buffer buf;
+            make_heartbeat_packet(buf);
+            socket_ptr->send_queue.push_back(buf);
+            fire_write_event(sock);
         } 
     }
 
     return 0;
 }
 
-#endif // USE_EPOLL
+#endif // lfrp_use_epoll

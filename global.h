@@ -1,5 +1,5 @@
-﻿#ifndef __GLOBAL_H
-#define __GLOBAL_H
+﻿#ifndef lfrp_global_h
+#define lfrp_global_h
 
 #include <iostream>
 #include <stdlib.h>
@@ -13,6 +13,14 @@
 #include <condition_variable>
 #ifdef _WIN32
 #include <winsock2.h>
+
+using socket_handle = SOCKET;
+using socket_event_mask = DWORD;
+constexpr socket_handle invalid_socket = INVALID_SOCKET;
+constexpr int socket_error = SOCKET_ERROR;
+constexpr int socket_no_error = NO_ERROR;
+inline int get_last_socket_error() { return WSAGetLastError(); }
+#define lfrp_sleep Sleep
 #else
 #include <sys/types.h>      
 #include <sys/socket.h>
@@ -27,17 +35,14 @@
 #include <sys/sysinfo.h>
 #include <sys/resource.h>
 
-typedef int SOCKET;
-typedef unsigned int DWORD;
-typedef unsigned char BYTE;
-#define FALSE 0 
-#define SOCKET_ERROR (-1) 
-#define INVALID_SOCKET (SOCKET)(~0)
-#define NO_ERROR    0
+using socket_handle = int;
+using socket_event_mask = unsigned int;
+constexpr int socket_error = -1;
+constexpr socket_handle invalid_socket = static_cast<socket_handle>(-1);
+constexpr int socket_no_error = 0;
 
-extern int geterror();
-#define WSAGetLastError() geterror()
-#define Sleep   sleep
+extern int get_last_socket_error();
+#define lfrp_sleep   sleep
 #define max(a,b)            (((a) > (b)) ? (a) : (b))
 #define nullptr     0
 #endif
@@ -47,253 +52,253 @@ extern int geterror();
 * 2.本程序一律采用fill模式，解包时自动按填充的折算
 * 3.本程序跟lfrp_tunnel相关的数据流完全加密，不留数据头，避免被检测头
 ********************************************************/
-#define USE_AES
+#define lfrp_use_aes
 
-#define LOCAL_IP "127.0.0.1"
-#define DEFAULT_BACKLOG 10240   //128     // backlog太小会导致队列满而使得一些请求被丢弃
-#define MAX_IO_PEND 10
-#define OP_READ 0x10
-#define OP_WRITE 0x20//定义结构体用于储存通信信息，注意EPOLL复用了这个标志位做trans
-#define MAGIC_NUMBER 0xFEEFFEEF
-#define SEQ_CLIENT_BEG  10000
-#define SEQ_SERVER_BEG  1000000
+#define lfrp_local_ip "127.0.0.1"
+#define lfrp_default_backlog 10240   //128     // backlog太小会导致队列满而使得一些请求被丢弃
+#define lfrp_max_io_pend 10
+#define lfrp_op_read 0x10
+#define lfrp_op_write 0x20//定义结构体用于储存通信信息，注意EPOLL复用了这个标志位做trans
+#define lfrp_magic_number 0xFEEFFEEF
+#define lfrp_seq_client_beg  10000
+#define lfrp_seq_server_beg  1000000
 
-#define Print_ErrCode(e) fprintf(stderr,"\n[Server]%s 执行失败: %d\n",e,WSAGetLastError())
+#define lfrp_print_socket_error(e) fprintf(stderr,"\n[Server]%s 执行失败: %d\n",e,get_last_socket_error())
 
-//#define RECORD_SOCKET_DATA  // 是否记录socket收发的数据
-#define LOG_TO_FILE
-#ifdef LOG_TO_FILE
-    #define PRINT_ERROR PrintToFile
-    #define PRINT_INFO //PrintToFile
-#else // LOG_TO_FILE
-    #define PRINT_ERROR printf
+//#define lfrp_record_socket_data  // 是否记录socket收发的数据
+#define lfrp_log_to_file
+#ifdef lfrp_log_to_file
+    #define lfrp_print_error print_to_file
+    #define lfrp_print_info //print_to_file
+#else // lfrp_log_to_file
+    #define lfrp_print_error printf
     #ifdef _DEBUG
-        #define PRINT_INFO  printf
+        #define lfrp_print_info  printf
     #else
-        #define PRINT_INFO 
+        #define lfrp_print_info
     #endif // _DEBUG
-#endif // LOG_TO_FILE
+#endif // lfrp_log_to_file
 
-enum SeqEnum
+enum sequence_kind
 {
-    SEQ_CLIENT = 0,
-    SEQ_SERVER
+    seq_client = 0,
+    seq_server
 };
 
-enum PackTypeEnum
+enum packet_type
 {
-    PACK_TYPE_AUTH_SERVER = 1,  // 服务登录
-    PACK_TYPE_AUTH_VISTOR,      // 访问者登录
-    PACK_TYPE_HEART_BEAT,       // 心跳
-    PACK_TYPE_DATA_BEG = 100,   // 数据包类型开始，区间包格式:MaginNum,type,len,SocketID
-    PACK_TYPE_DATA,             // 数据包
-    PACK_TYPE_DATA_END = 999,   // 数据包类型结束，用于分段结束，也用于业务结束
-    PACK_TYPE_TUN_BEG = 1000,   // 通道之间的消息，不涉及业务
-    PACK_TYPE_TUN_END = 1999,   // 通道之间的消息，不涉及业务；用于分段结束，也用于业务结束
-    PACK_TYPE_UNKNOW = 10000,
+    packet_type_auth_server = 1,  // 服务登录
+    packet_type_auth_visitor,      // 访问者登录
+    packet_type_heartbeat,       // 心跳
+    packet_type_data_begin = 100,   // 数据包类型开始，区间包格式:MaginNum,type,len,SocketID
+    packet_type_data,             // 数据包
+    packet_type_data_end = 999,   // 数据包类型结束，用于分段结束，也用于业务结束
+    packet_type_tunnel_begin = 1000,   // 通道之间的消息，不涉及业务
+    packet_type_tunnel_end = 1999,   // 通道之间的消息，不涉及业务；用于分段结束，也用于业务结束
+    packet_type_unknown = 10000,
 };
 
 // 记录
-enum RecordTypeEnum
+enum record_type
 {
-    RECORD_TYPE_UNKNOW = 0,     // 未知类型，不需要记录，比如lfrp_tunnel收到新建连接
-    RECORD_TYPE_TUN_RECV = 1,   // lfrp_client和lfrp_server跟通道的接受
-    RECORD_TYPE_TUN_SEND,       // lfrp_client和lfrp_server跟通道的发送
-    RECORD_TYPE_BUS_RECV,       // lfrp_client和lfrp_server跟非通道的接受
-    RECORD_TYPE_BUS_SEND,       // lfrp_client和lfrp_server跟非通道的发送
-    RECORD_TYPE_STUN_RECV,      // lfrp_tunnel跟业务服务侧连接的接受
-    RECORD_TYPE_STUN_SEND,      // lfrp_tunnel跟业务服务侧连接的发送
-    RECORD_TYPE_CTUN_RECV,      // lfrp_tunnel跟客户侧连接的接受
-    RECORD_TYPE_CTUN_SEND,      // lfrp_tunnel跟客户侧连接的发送
+    record_type_unknown = 0,     // 未知类型，不需要记录，比如lfrp_tunnel收到新建连接
+    record_type_tun_recv = 1,   // lfrp_client和lfrp_server跟通道的接受
+    record_type_tun_send,       // lfrp_client和lfrp_server跟通道的发送
+    record_type_bus_recv,       // lfrp_client和lfrp_server跟非通道的接受
+    record_type_bus_send,       // lfrp_client和lfrp_server跟非通道的发送
+    record_type_stun_recv,      // lfrp_tunnel跟业务服务侧连接的接受
+    record_type_stun_send,      // lfrp_tunnel跟业务服务侧连接的发送
+    record_type_ctun_recv,      // lfrp_tunnel跟客户侧连接的接受
+    record_type_ctun_send,      // lfrp_tunnel跟客户侧连接的发送
 };
 
 
 #ifdef _WIN32
-#define ELEM_BUFFER_SIZE    1024*1024   // 增大内容避免不停new内存
+#define lfrp_elem_buffer_size    1024*1024   // 增大内容避免不停new内存
 #else
-#define ELEM_BUFFER_SIZE    16*1024   // 增大内容避免不停new内存
+#define lfrp_elem_buffer_size    16*1024   // 增大内容避免不停new内存
 #endif
-#define RECV_BUFFER_SIZE    10*1024        // socket接受一次大小
-#define BUFFER_SIZE 1024
-#define PACK_SIZE_HEADER 12
-#define PACK_SIZE_AUTH  16
-#define PACK_SIZE_DATA_BEG  20
-#define PACK_SIZE_DATA  20
-#define PACK_SIZE_HEADER_MAX 20
+#define lfrp_recv_buffer_size    10*1024        // socket接受一次大小
+#define lfrp_buffer_size 1024
+#define lfrp_pack_size_header 12
+#define lfrp_pack_size_auth  16
+#define lfrp_pack_size_data_beg  20
+#define lfrp_pack_size_data  20
+#define lfrp_pack_size_header_max 20
 
 #ifdef _WIN32
-#define LFRP_SEND_FLAGS     0
+#define lfrp_send_flags     0
 #else
-#define LFRP_SEND_FLAGS     MSG_NOSIGNAL
+#define lfrp_send_flags     MSG_NOSIGNAL
 #endif
 
 
-struct CBuffer
+struct packet_buffer
 {
-    CBuffer()
-        : nLen(0), pBuffer(nullptr), uCreateTime(0)
+    packet_buffer()
+        : byte_length(0), buffer_ptr(nullptr), created_at_seconds(0)
     {
     }
 
-    int nLen;
-    char* pBuffer;
-    uint64_t uCreateTime;
+    int byte_length;
+    char* buffer_ptr;
+    uint64_t created_at_seconds;
 };
-typedef std::vector<CBuffer> CVecBuffer;
+typedef std::vector<packet_buffer> packet_buffers;
 
-struct CSendBuffer : public CBuffer
+struct send_buffer : public packet_buffer
 {
-    CSendBuffer()
-        : nSendIndex(0)
+    send_buffer()
+        : send_offset(0)
     {
     }
 
-    int nSendIndex;
+    int send_offset;
 };
-typedef std::vector<CSendBuffer> CVecSendBuffer;
+typedef std::vector<send_buffer> send_buffers;
 
-class CLfrpSocket
+class lfrp_socket
 {
 public:
-    CLfrpSocket();
-    ~CLfrpSocket();
+    lfrp_socket();
+    ~lfrp_socket();
 
-    void InitMember();
-    void ClearBuffer();
+    void init_member();
+    void clear_buffer();
 
 public:
-    SOCKET sock;
-    DWORD Op;                   // 注意EPOLL复用了这个标志位做trans
-    int nMagicNum;
-    int nServiceNumber;          // 服务提供编号，用于区分Business侧提供的服务，认证包带
-    int nSocketID;              // Select: Cli socketID; 业务客户端建立的SocketID，PACK_TYPE_DATA_BEG包带，通道Elem是临时存下
+    socket_handle sock;
+    socket_event_mask event_flags;                   // 注意EPOLL复用了这个标志位做trans
+    int packet_magic;
+    int service_number;          // 服务提供编号，用于区分Business侧提供的服务，认证包带
+    int socket_id;              // Select: Cli socketID; 业务客户端建立的SocketID，packet_type_data_begin包带，通道Elem是临时存下
                                 // Epoll: Cli Virtual Increamental ID，避免socket复用导致问题；用于链路传输Cli侧唯一标识（全链路是SN + VID唯一标识）
 
-    int nPackSeq;               // 为每个SocketID连接
+    int packet_sequence;               // 为每个SocketID连接
 
     // 接收数据相关
-    int nType;                  // 收到的包类型
-    int nPackLen;               // 包含头部8个字节
+    int type_code;                  // 收到的包类型
+    int packet_length;               // 包含头部8个字节
     // 接受数据buffer
-    int nBufLen;
-    char Buffer[ELEM_BUFFER_SIZE]; //前12个字节放MagicNum、Type和nPackLen，可跟多个包
-    char* pBuffer;            // 超过BUFFER_SIZE只用这个存
-    int nBufAlloc;              // 分配的pBuffer大小
+    int buffered_length;
+    char inline_buffer[lfrp_elem_buffer_size]; //前12个字节放MagicNum、Type和packet_length，可跟多个包
+    char* buffer_ptr;            // 超过lfrp_buffer_size只用这个存
+    int buffer_capacity;              // 分配的buffer_ptr大小
 
     //发送队列
-    CVecSendBuffer vecSendBuf;      // lfrp_tunnel里存AES加密数据，避免重复加解密；其他存原始数据
+    send_buffers send_queue;      // lfrp_tunnel里存AES加密数据，避免重复加解密；其他存原始数据
 
-    unsigned int nAcceptSec;    // Accept的时间
-    unsigned int nLastRecvSec;  // 最后一次接收数据的时间，有心跳包，防止假连
+    unsigned int accepted_at_seconds;    // Accept的时间
+    unsigned int last_receive_seconds;  // 最后一次接收数据的时间，有心跳包，防止假连
 
-    uint64_t uCreateTime;
+    uint64_t created_at_seconds;
 
-#if 1//def USE_AES
-    char EncBuffer[ELEM_BUFFER_SIZE];
-    char* pEncBuffer;           // 收到的原始加密流
-    int nEncBufLen;
-    int nEncBufAlloc;
+#if 1//def lfrp_use_aes
+    char inline_encrypted_buffer[lfrp_elem_buffer_size];
+    char* encrypted_buffer_ptr;           // 收到的原始加密流
+    int encrypted_buffered_length;
+    int encrypted_buffer_capacity;
 #endif
 };
 
-class CSocketPair
+class socket_pair
 {
 public:
-    CSocketPair()
-        :pServer(nullptr), pVistor(nullptr)
+    socket_pair()
+        :server_side(nullptr), visitor_side(nullptr)
     {}
-    CLfrpSocket* pServer;
-    CLfrpSocket* pVistor;
+    lfrp_socket* server_side;
+    lfrp_socket* visitor_side;
 };
-typedef std::map<int, CSocketPair> CSocketPairMap;       // lfrp_tunnel服务根据nServerNumber管理socket对
-typedef CSocketPairMap::iterator iterSockets;
-typedef std::vector<CLfrpSocket*> CSocketVec;
-typedef std::map<int, CLfrpSocket*> CSocketMap;         // 业务端点根据soketID管理多连接
-typedef std::map<int, int>  CSeqMap;                    // socketID->NextSeq
+typedef std::map<int, socket_pair> socket_pair_map;       // lfrp_tunnel服务根据nServerNumber管理socket对
+typedef socket_pair_map::iterator socket_pair_iterator;
+typedef std::vector<lfrp_socket*> socket_vector;
+typedef std::map<int, lfrp_socket*> socket_map;         // 业务端点根据soketID管理多连接
+typedef std::map<int, int>  sequence_map;                    // socketID->NextSeq
 
 
-void LfrpSetFD(CLfrpSocket* pSocket, fd_set& fdRead, fd_set& fdWrite);
-char* GetSocketBuffer(CLfrpSocket* pSocket);
-char* GetSocketEncBuffer(CLfrpSocket* pSocket);
+void lfrp_set_fds(lfrp_socket* socket_state, fd_set& read_fd_set, fd_set& write_fd_set);
+char* get_socket_buffer(lfrp_socket* socket_state);
+char* get_socket_encrypted_buffer(lfrp_socket* socket_state);
 
 // 解析包里的头信息
-int ParsePackHeader(CLfrpSocket* pSocket);
-int ParsePackHeader(char* pBuffer, int nBufLen, int& nType, int& nPackLen);
+int parse_packet_header(lfrp_socket* socket_state);
+int parse_packet_header(char* buffer_ptr, int buffered_length, int& type_code, int& packet_length);
 
-// 添加nRet的pData数据到Buffer
-bool AddDataToSocketBuffer(char Buffer[], char*& pBuffer, int& nBufLen, int& nBufAlloc, char* pData, int nRet);
+// 添加result的data_ptr数据到Buffer
+bool add_data_to_socket_buffer(char inline_buffer[], char*& buffer_ptr, int& buffered_length, int& buffer_capacity, char* data_ptr, int result);
 
-// 从Buffer里移nPackLen的包数据到pBuf
-bool RemoveDataFromSocketBuffer(char Buffer[], char*& pBuffer, int& nBufLen, int& nBufAlloc, char* pBuf, int& nPackLen);
+// 从Buffer里移packet_length的包数据到destination_buffer
+bool remove_data_from_socket_buffer(char inline_buffer[], char*& buffer_ptr, int& buffered_length, int& buffer_capacity, char* destination_buffer, int& packet_length);
 
 // recv封装，用于加入aes以及内存管理
-int LfrpRecv(CLfrpSocket* pSocket, RecordTypeEnum nType);                          // 数据流接收封装，返回值小于0错误，等于0断开，大于0正常
-int LfrpTunAESRecv(CLfrpSocket* pSocket, RecordTypeEnum nType);
-int AddAESRecvData(CLfrpSocket* pSocket, char* Buffer, int nRet);       // 通用获取数据，全解密
-int AddTunAESRecvData(CLfrpSocket* pSocket, char* Buffer, int nRet);    // 通道获取数据，只用解出包头
+int lfrp_recv(lfrp_socket* socket_state, record_type type_code);                          // 数据流接收封装，返回值小于0错误，等于0断开，大于0正常
+int lfrp_tunnel_aes_recv(lfrp_socket* socket_state, record_type type_code);
+int add_aes_recv_data(lfrp_socket* socket_state, char* inline_buffer, int result);       // 通用获取数据，全解密
+int add_tunnel_aes_recv_data(lfrp_socket* socket_state, char* inline_buffer, int result);    // 通道获取数据，只用解出包头
 
 // 三个服务都是socket对，之间流转数据包
-bool MoveSendPack(CLfrpSocket* pSrcSocket, CLfrpSocket* pDesSocket);
-bool MoveSendAESPack(CLfrpSocket* pSrcSocket, CLfrpSocket* pDesSocket);
+bool move_send_packet(lfrp_socket* source_socket, lfrp_socket* destination_socket);
+bool move_send_aes_packet(lfrp_socket* source_socket, lfrp_socket* destination_socket);
 
 // 取一个数据包
-void FetchOnePack(CLfrpSocket* pSocket, char* pBuf);
+void fetch_one_packet(lfrp_socket* socket_state, char* destination_buffer);
 
 // 丢弃一个数据包
-void DropOnePack(CLfrpSocket* pSocket);
+void drop_one_packet(lfrp_socket* socket_state);
 
 // 心跳包
-void MakeHeartBeatPack(CBuffer& buf);
+void make_heartbeat_packet(packet_buffer& buf);
 
 // User侧或Bussiness侧异常，组装通知另一侧断开的消息
-void MakeDataEndPack(CBuffer& buf, int nSocketID, int nSeq);    
+void make_data_end_packet(packet_buffer& buf, int socket_id, int sequence);
 
 // lfrp_tunnel服务根据一侧通道异常，组装通知Client或Server断开业务的消息
-void MakeTunEndPack(CBuffer& buf);        
+void make_tunnel_end_packet(packet_buffer& buf);
 
 // 加密数据块
-void EncryptBuffer(CBuffer& buf);
+void encrypt_buffer(packet_buffer& buf);
 
 // close socket封装，带上清理内存
-void CloseLfrpSocket(CLfrpSocket* pSocket);
+void close_lfrp_socket(lfrp_socket* socket_state);
 
 // Seq是User侧或Bussiness侧各自发起包带的，用于调试数据包在链路流转的问题
-int GetNextSeq(SeqEnum nType, int nSocketID);     
-void RemoveSeqKey(int nSocketID);
+int get_next_sequence(sequence_kind type_code, int socket_id);
+void remove_sequence_key(int socket_id);
 
 // 获取buffer中的socket信息
-void GetInfoFromBuf(CBuffer& buf, int& nType, int& nLen, int& nSocketID, int& nSeq);
+void get_info_from_buffer(packet_buffer& buf, int& type_code, int& byte_length, int& socket_id, int& sequence);
 
 // 获取最后一个包信息，注意这个函数要求最后的包头至少包含包大小字段
-int GetLastPackLenInfo(CLfrpSocket* pSocket, int& nBufLen, int& nPackLen);
+int get_last_packet_length_info(lfrp_socket* socket_state, int& buffered_length, int& packet_length);
 
 // 初始化socket
-int InitSocket();
+int init_socket();
 
 // 连接socket封装
-int PreConnectSocket(SOCKET& sockCon, const char* pIPAddress, int nPort);
-int ProcssConnectSocket(SOCKET& sockCon, const char* pIPAddress, int nPort);
-int ConnectSocket(SOCKET& sockCon, const char* pIPAddress, int nPort);
-int CheckConnected(SOCKET& sockCon);
+int pre_connect_socket(socket_handle& connecting_socket, const char* ip_address, int port);
+int process_connect_socket(socket_handle& connecting_socket, const char* ip_address, int port);
+int connect_socket(socket_handle& connecting_socket, const char* ip_address, int port);
+int check_connected(socket_handle& connecting_socket);
 
 // 监听socket
-int ListenSocket(SOCKET& sockListen, const char* pIPAddress, int nPort);
+int listen_socket(socket_handle& listening_socket, const char* ip_address, int port);
 
 // 判断是否需要等一下再发送，比如缓冲区堵住
-bool IsReSendSocketError(int nError);
+bool is_retryable_send_error(int error_code);
 
-void DeleteBufItems(CVecSendBuffer& vecBuf, int nIndex);
+void delete_buffer_items(send_buffers& buffers, int index);
 
-uint64_t GetCurMilliSecond();
-unsigned int GetCurSecond();
-const char* GetCurTimeStr();    // 单线程使用，todo 多线程可能乱码但不至于崩溃
-void InitLog(const char* file);
-void PrintToFile(const char* format, ...);
+uint64_t get_current_milliseconds();
+unsigned int get_current_seconds();
+const char* get_current_time_string();    // 单线程使用，todo 多线程可能乱码但不至于崩溃
+void init_log(const char* file);
+void print_to_file(const char* format, ...);
 
-void InitSection(const char* section);
-void RecordSocketData(RecordTypeEnum nType, int nSocket, char* pData, int nLen);
+void init_section(const char* section);
+void record_socket_data(record_type type_code, int socket_number, char* data_ptr, int byte_length);
 
-std::vector<std::string> stringSplit(const std::string& str, char delim);
-std::vector<int> TransStrToInt(std::vector<std::string>& vecStr);
+std::vector<std::string> split_string(const std::string& str, char delim);
+std::vector<int> strings_to_integers(std::vector<std::string>& strings);
 
-#endif // __GLOBAL_H
+#endif // lfrp_global_h
