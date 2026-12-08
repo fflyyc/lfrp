@@ -61,15 +61,27 @@ The startup commands of all programs are as follows：
 
 ## 本地回归验证
 
-Linux 构建两种模式后，可校验基线报文和 AES 字节，并运行三段代理的 8 种组合。
+单测校验基线报文和 AES 密文、报文头和填充、分片与合包、隧道认证和心跳、缓冲区扩容与清理，以及发送队列和连接序列号。单测进程无需打开监听端口。
+
+Linux 可在同一目录编译并运行两种模式的单测和回环测试。
 
 ```sh
-make check_packets
-python3 tests/loopback.py --select build/linux/select/bin --epoll bin --restart
+make io=select all check
+make io=epoll all check
+python3 tests/loopback.py --select build/linux/select/bin --epoll bin --extended --restart
 ```
 
-Windows 用 VS 构建后，向回环脚本传入现有 EXE 目录作为 `--select`。传入 `--baseline-select` 和 `--baseline-epoll` 可与旧版二进制交错验证。
+Windows 可用 PowerShell 调用本机 Visual Studio 的 C++ 工具链运行单测，并复用已构建的 EXE 运行回环。
+
+```powershell
+.\tests\run_unit_tests.ps1
+python tests/loopback.py --select x64/Debug --extended --restart
+```
+
+传入 `--extended` 后，每种代理组合都会验证 1 字节至 128 KiB 的二进制回显、同一连接上的多次传输、分段发送和上游断开后的恢复。`--restart` 验证同模式下的多连接和服务端重启。传入 `--baseline-select` 或 `--baseline-epoll` 可与旧版二进制交错验证。
 
 ## 明文调试
 
 隧道报文默认使用 AES。需要在本机查看明文报文时，在 `src/core/protocol/packet.cpp` 将 `encrypt_tunnel_packets` 改为 `false`，重新编译并运行 `lfrp_client`、`lfrp_tunnel` 和 `lfrp_server`。三个进程须使用相同设置。调试结束后将该值恢复为 `true` 并重新编译。
+
+明文构建可用 `make check test_args=--plaintext` 或 `.\tests\run_unit_tests.ps1 -Plaintext` 运行对应单测。回环测试命令相同。

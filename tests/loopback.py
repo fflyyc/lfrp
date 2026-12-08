@@ -12,7 +12,7 @@ import socket
 from socketserver import BaseRequestHandler, ThreadingTCPServer
 import subprocess
 import tempfile
-from threading import Thread
+from threading import Event, Thread
 import time
 
 
@@ -44,6 +44,10 @@ def exchange(endpoint, payload, timeout=3):
 
 def exchange_on_connection(connection, payload):
     connection.sendall(payload)
+    expect_reply(connection, payload)
+
+
+def expect_reply(connection, payload):
     reply = bytearray()
     while len(reply) < len(payload):
         chunk = connection.recv(len(payload) - len(reply))
@@ -79,19 +83,55 @@ def verify_echo_client(build, workdir):
     if len(sent) != 10 or len(received) != 10:
         raise AssertionError(f'select echo_client sent {len(sent)}, received {len(received)}')
     matched = sum(a == b for a, b in zip(sent, received))
-    if os.name == 'nt' and matched != 10:
-        raise AssertionError(f'Windows echo_client matched {matched}/10')
+    if matched != 10:
+        raise AssertionError(f'select echo_client matched {matched}/10')
     return f'{matched}/10'
 
 
 class EchoHandler(BaseRequestHandler):
     def handle(self):
+        if self.server.reject_connections.is_set():
+            return
         with suppress(ConnectionResetError):
             while chunk := self.request.recv(4096):
                 self.request.sendall(chunk)
 
 
-def run_case(label, client, tunnel, server, echo, builtin=False, exercise_lifecycle=False):
+class EchoUpstream(ThreadingTCPServer):
+    daemon_threads = True
+
+    def __init__(self, address):
+        self.reject_connections = Event()
+        super().__init__(address, EchoHandler)
+
+
+def verify_transfers(endpoint):
+    sizes = (1, 15, 16, 17, 255, 256, 257, 10239, 10240, 10241, 131072)
+    with socket.create_connection(endpoint, timeout=8) as connection:
+        for index, size in enumerate(sizes):
+            payload = bytes((offset + index) % 256 for offset in range(size))
+            exchange_on_connection(connection, payload)
+
+        chunks = (b'\x00', bytes(range(256)), b'\xff\x00\xfe' * 173)
+        for chunk in chunks:
+            connection.sendall(chunk)
+        expect_reply(connection, b''.join(chunks))
+
+
+def verify_upstream_recovery(endpoint, upstream, processes):
+    upstream.reject_connections.set()
+    try:
+        with socket.create_connection(endpoint, timeout=8) as connection:
+            with suppress(ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
+                connection.sendall(b'upstream closes this connection')
+                if connection.recv(1):
+                    raise AssertionError('closed upstream unexpectedly echoed data')
+    finally:
+        upstream.reject_connections.clear()
+    wait_for_echo(endpoint, processes)
+
+
+def run_case(label, client, tunnel, server, echo, builtin=False, exercise_lifecycle=False, extended=False):
     echo_port, tunnel_port, proxy_port = reserve_ports()
     key = 'lfrp-local-test!'
     host = '127.0.0.1'
@@ -117,9 +157,8 @@ def run_case(label, client, tunnel, server, echo, builtin=False, exercise_lifecy
             return running
 
         try:
-            if exercise_lifecycle:
-                upstream = stack.enter_context(ThreadingTCPServer((host, int(echo_port)), EchoHandler))
-                upstream.daemon_threads = True
+            if exercise_lifecycle or extended:
+                upstream = stack.enter_context(EchoUpstream((host, int(echo_port))))
                 Thread(target=upstream.serve_forever, daemon=True).start()
                 stack.callback(upstream.shutdown)
             else:
@@ -130,6 +169,10 @@ def run_case(label, client, tunnel, server, echo, builtin=False, exercise_lifecy
                 time.sleep(0.15)
             wait_for_echo(endpoint, [process for _, process in processes])
             exchange(endpoint, b'fresh connection after close\0\xfe')
+
+            if extended:
+                verify_transfers(endpoint)
+                verify_upstream_recovery(endpoint, upstream, [process for _, process in processes])
 
             if exercise_lifecycle:
                 with ExitStack() as connections:
@@ -183,6 +226,7 @@ def main():
     parser.add_argument('--baseline-select', type=Path, help='baseline select executable directory')
     parser.add_argument('--baseline-epoll', type=Path, help='baseline epoll executable directory')
     parser.add_argument('--restart', action='store_true', help='restart the server on same-mode routes')
+    parser.add_argument('--extended', action='store_true', help='check binary transfers and upstream recovery on every route')
     args = parser.parse_args()
     selected = Build(args.select.resolve(), 'select')
     builds = [selected]
@@ -192,6 +236,9 @@ def main():
         label = '/'.join(build.mode for build in (client, tunnel, server))
         same = client == tunnel == server
         run_case(label, client, tunnel, server, client if same else selected, builtin=same)
+        if args.extended:
+            run_case(f'{label} binary transfers and upstream recovery', client, tunnel, server, selected,
+                     extended=True)
         if same and args.restart:
             run_case(f'{label} overlapping connections and restart', client, tunnel, server, client,
                      exercise_lifecycle=True)

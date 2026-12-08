@@ -3,6 +3,7 @@
 #include <iomanip>
 #include <iostream>
 #include <sstream>
+#include <string_view>
 
 namespace
 {
@@ -17,7 +18,7 @@ std::string to_hex(const packet_buffer& packet)
     return hex.str();
 }
 
-bool expect_packet(packet_buffer& packet, const char* plain, const char* encrypted = nullptr)
+bool expect_packet(packet_buffer& packet, const char* plain, const char* encrypted = nullptr, bool plaintext = false)
 {
     const auto actual_plain = to_hex(packet);
     bool matched = actual_plain == plain;
@@ -28,10 +29,11 @@ bool expect_packet(packet_buffer& packet, const char* plain, const char* encrypt
     {
         const int plain_length = packet.byte_length;
         encrypt_buffer(packet);
+        const char* expected_wire = plaintext ? plain : encrypted;
         const auto actual_encrypted = to_hex(packet);
-        if (actual_encrypted != encrypted)
+        if (actual_encrypted != expected_wire)
         {
-            std::cerr << "Encrypted packet: expected " << encrypted << ", got " << actual_encrypted << '\n';
+            std::cerr << "Wire packet: expected " << expected_wire << ", got " << actual_encrypted << '\n';
             matched = false;
         }
 
@@ -53,8 +55,12 @@ bool expect_packet(packet_buffer& packet, const char* plain, const char* encrypt
 }
 } // namespace
 
-int main()
+int main(int argc, char** argv)
 {
+    const bool plaintext = argc == 2 && std::string_view(argv[1]) == "--plaintext";
+    if (argc != 1 && !plaintext)
+        return 2;
+
     initialize_packet_encryption("lfrp-local-test!");
     packet_buffer packet;
 
@@ -70,15 +76,16 @@ int main()
 
     // Byte sequences recorded from c1c8e07 with the local test key above.
     make_heartbeat_packet(packet);
-    if (!expect_packet(packet, "effeeffe030000000c000000", "e6b00c87a14bcdf42f152b8838782f61"))
+    if (!expect_packet(packet, "effeeffe030000000c000000", "e6b00c87a14bcdf42f152b8838782f61", plaintext))
         return 1;
     make_data_end_packet(packet, 42, 7);
     if (!expect_packet(packet, "effeeffee7030000140000002a00000007000000",
-                       "3726c767b202c0839472ee4ae7c2164c9040ed1bb18790190ae8f22c8db7ee74"))
+                       "3726c767b202c0839472ee4ae7c2164c9040ed1bb18790190ae8f22c8db7ee74", plaintext))
         return 1;
     make_tunnel_end_packet(packet);
-    if (!expect_packet(packet, "effeeffecf0700000c000000", "11d7b18415a8e87e9724b57a0944cd05"))
+    if (!expect_packet(packet, "effeeffecf0700000c000000", "11d7b18415a8e87e9724b57a0944cd05", plaintext))
         return 1;
-    std::cout << "PASS baseline packet bytes and AES ciphertext\n";
+    std::cout << (plaintext ? "PASS baseline packet bytes in plaintext mode\n" :
+                              "PASS baseline packet bytes and AES ciphertext\n");
     return 0;
 }
