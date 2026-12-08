@@ -2,6 +2,8 @@
 
 #include <sys/epoll.h>
 
+#include "core/logging.h"
+
 // 配置断开事件EPOLLRDHUP，配置EPOLLONESHOT避免多触发
 #define lfrp_default_epoll_stat  (EPOLLIN | EPOLLOUT | EPOLLERR | EPOLLRDHUP | EPOLLET /*| EPOLLONESHOT*/)
 #define lfrp_listen_epoll_stat (EPOLLIN /*| EPOLLOUT | EPOLLERR | EPOLLRDHUP | EPOLLET | EPOLLONESHOT*/)     // Listen入股边缘触发，一次有多条就一个事件accept会丢失剩余
@@ -84,6 +86,9 @@ void epoll_worker(int index);
 int main_epoll(int epoll_fd, socket_handle& listening_socket);
 
 bool epoll_move_send_packet(lfrp_socket* source_socket, lfrp_socket* destination_socket);
+// A pending queue is retried on the next writable event. False means the socket must close.
+bool flush_epoll_send_queue(lfrp_socket& socket_state, int header_size = 0,
+    record_type trace_type = record_type_unknown);
 int get_next_sequence(int index, sequence_kind type_code, int socket_id);
 void remove_sequence_key(int index, int socket_id);
 

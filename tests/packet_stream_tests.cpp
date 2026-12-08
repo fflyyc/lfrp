@@ -117,6 +117,51 @@ void invalid_headers(bool plaintext)
     }
 }
 
+void scanner_text_is_rejected(bool plaintext)
+{
+    // Example from the receiver's bad-magic comment. These are raw TCP bytes.
+    char input[] = "Cookie: mstshash = Administr\r\n";
+    const int header_size = plaintext ? lfrp_pack_size_header : 16;
+    const int prefix_size = header_size - 1;
+    const int input_size = sizeof(input) - 1;
+    auto receiver = std::make_unique<lfrp_socket>();
+    int (*const receivers[])(lfrp_socket*, char*, int) = {
+        add_packet_recv_data,
+        [](lfrp_socket* socket_state, char* data, int count) {
+            return add_tunnel_recv_data(socket_state, data, count, tunnel_receive_stage::awaiting_auth);
+        },
+    };
+    for (auto receive : receivers)
+    {
+        receiver->clear_buffer();
+        require(receive(receiver.get(), input, prefix_size) == prefix_size &&
+                    receiver->buffered_length == 0, "incomplete scanner text should wait for the rest of the header");
+        require(receive(receiver.get(), input + prefix_size, input_size - prefix_size) < 0 &&
+                    receiver->buffered_length == 0 && receiver->packet_length == 0,
+                "scanner text was treated as an LFRP frame");
+    }
+}
+
+void tunnel_rejects_invalid_first_frame(bool)
+{
+    auto receiver = std::make_unique<lfrp_socket>();
+    auto data = wire_packet(data_packet(1));
+    require(add_tunnel_recv_data(receiver.get(), data.data(), static_cast<int>(data.size()),
+                tunnel_receive_stage::awaiting_auth) < 0 &&
+                receiver->buffered_length == 0 && receiver->service_number == -1,
+            "data before authentication was not rejected");
+
+    receiver->clear_buffer();
+    const int fields[] = {static_cast<int>(lfrp_magic_number), packet_type_auth_visitor, lfrp_pack_size_header};
+    bytes short_auth(lfrp_pack_size_header);
+    std::memcpy(short_auth.data(), fields, sizeof(fields));
+    auto wire = wire_packet(short_auth);
+    require(add_tunnel_recv_data(receiver.get(), wire.data(), static_cast<int>(wire.size()),
+                tunnel_receive_stage::awaiting_auth) < 0 &&
+                receiver->buffered_length == 0 && receiver->service_number == -1,
+            "authentication without a service number was not rejected");
+}
+
 void fragmented_and_coalesced(bool)
 {
     const auto first = data_packet(37, 7);
@@ -146,8 +191,10 @@ void tunnel_auth_and_forwarding(bool)
     auto receiver = std::make_unique<lfrp_socket>();
     auto destination = std::make_unique<lfrp_socket>();
     packet_buffer frame;
-    make_auth_packet(frame, packet_type_auth_visitor, 19);
+    make_heartbeat_packet(frame);
     auto input = wire_packet(take_packet(frame));
+    make_auth_packet(frame, packet_type_auth_visitor, 19);
+    append(input, wire_packet(take_packet(frame)));
     const auto first_wire = wire_packet(data_packet(21));
     const auto second_wire = wire_packet(data_packet(33));
     make_heartbeat_packet(frame);
@@ -156,9 +203,10 @@ void tunnel_auth_and_forwarding(bool)
     append(input, second_wire);
     const int length = static_cast<int>(input.size());
 
-    require(add_tunnel_recv_data(receiver.get(), input.data(), 5) == 5 &&
+    const auto stage = tunnel_receive_stage::awaiting_auth;
+    require(add_tunnel_recv_data(receiver.get(), input.data(), 5, stage) == 5 &&
                 receiver->type_code == packet_type_unknown, "fragmented login was parsed early");
-    require(add_tunnel_recv_data(receiver.get(), input.data() + 5, length - 5) == length - 5 &&
+    require(add_tunnel_recv_data(receiver.get(), input.data() + 5, length - 5, stage) == length - 5 &&
                 receiver->type_code == packet_type_auth_visitor && receiver->service_number == 19,
             "login metadata differs");
     drop_one_packet(receiver.get());
@@ -234,6 +282,8 @@ int main(int argc, char** argv)
     const struct { const char* name; void (*run)(bool); } cases[] = {
         {"padding and partial headers", padding_and_headers},
         {"invalid headers and lengths", invalid_headers},
+        {"reject scanner text across TCP fragments", scanner_text_is_rejected},
+        {"reject invalid first tunnel frame", tunnel_rejects_invalid_first_frame},
         {"fragmented and coalesced data", fragmented_and_coalesced},
         {"tunnel login, heartbeat and forwarding", tunnel_auth_and_forwarding},
         {"large buffers and reset", large_buffers_and_reset},

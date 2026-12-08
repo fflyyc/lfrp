@@ -63,6 +63,19 @@ void make_data_begin_packet(packet_buffer& buf, int socket_id, int sequence)
     fields[4] = sequence;
 }
 
+void make_data_packet(packet_buffer& buf, int socket_id, int sequence, const char* data, int count)
+{
+    buf.byte_length = lfrp_pack_size_data + count;
+    buf.buffer_ptr = new char[buf.byte_length];
+    int* fields = reinterpret_cast<int*>(buf.buffer_ptr);
+    fields[0] = lfrp_magic_number;
+    fields[1] = packet_type_data;
+    fields[2] = buf.byte_length;
+    fields[3] = socket_id;
+    fields[4] = sequence;
+    std::memcpy(buf.buffer_ptr + lfrp_pack_size_data, data, count);
+}
+
 void make_heartbeat_packet(packet_buffer& buf)
 {
     buf.buffer_ptr = new char[lfrp_pack_size_header];

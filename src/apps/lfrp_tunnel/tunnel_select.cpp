@@ -36,7 +36,7 @@ void delete_socket_pair_from_map(std::vector<int>& deleted_pairs, socket_pair_ma
     deleted_pairs.clear();
 }
 
-void process_read(socket_pair_map& map_socket_pair, fd_set& read_fd_set)
+void read_active_pairs(socket_pair_map& map_socket_pair, fd_set& read_fd_set)
 {
     int result = 0;
     std::vector<int> deleted_pairs;
@@ -48,7 +48,7 @@ void process_read(socket_pair_map& map_socket_pair, fd_set& read_fd_set)
         bool server_has_packet = (pair.server_side->buffered_length >= pair.server_side->packet_length && pair.server_side->packet_length > 0);
         if (pair.server_side && FD_ISSET(pair.server_side->sock, &read_fd_set))
         {
-            int result = lfrp_tunnel_recv(pair.server_side, record_type_stun_recv);
+            int result = lfrp_tunnel_recv(pair.server_side, tunnel_receive_stage::forwarding);
             if (result <= 0)
             {
                 lfrp_print_error("%s Tun %s,%d: Server SocketID %d disconnect because read from Server err %d wsaerr %x\n", get_current_time_string(), __FUNCTION__, __LINE__, pair.server_side->sock, result, get_last_socket_error());
@@ -71,7 +71,7 @@ void process_read(socket_pair_map& map_socket_pair, fd_set& read_fd_set)
         bool visitor_has_packet = (pair.server_side->buffered_length >= pair.server_side->packet_length && pair.server_side->packet_length > 0);
         if (pair.visitor_side && FD_ISSET(pair.visitor_side->sock, &read_fd_set))
         {
-            int result = lfrp_tunnel_recv(pair.visitor_side, record_type_ctun_recv);
+            int result = lfrp_tunnel_recv(pair.visitor_side, tunnel_receive_stage::forwarding);
             if (result <= 0)
             {
                 lfrp_print_error("%s Tun %s,%d: Vistor SocketID %d disconnect because read from Server err %d wsaerr %x\n", get_current_time_string(), __FUNCTION__, __LINE__, pair.visitor_side->sock, result, get_last_socket_error());
@@ -89,7 +89,10 @@ void process_read(socket_pair_map& map_socket_pair, fd_set& read_fd_set)
     }
     // 删掉服务端断掉的
     delete_socket_pair_from_map(deleted_pairs, map_socket_pair);
+}
 
+void read_pending_connections(socket_pair_map& map_socket_pair, fd_set& read_fd_set)
+{
     socket_vector deleted_sockets;
     socket_vector removed_sockets;
     // 新建连接
@@ -98,7 +101,7 @@ void process_read(socket_pair_map& map_socket_pair, fd_set& read_fd_set)
         if (FD_ISSET(sockets[i]->sock, &read_fd_set))
         {
             lfrp_socket* socket_state = sockets[i];
-            int result = lfrp_tunnel_recv(socket_state, record_type_unknown);
+            int result = lfrp_tunnel_recv(socket_state, tunnel_receive_stage::awaiting_auth);
             if (result <= 0)
             {
                 lfrp_print_error("%s Tun %s,%d: new SocketID %d disconnect because read from Server err %d wsaerr %x\n", get_current_time_string(), __FUNCTION__, __LINE__, socket_state->sock, result, get_last_socket_error());
@@ -209,115 +212,37 @@ void process_read(socket_pair_map& map_socket_pair, fd_set& read_fd_set)
     }
 }
 
+void process_read(socket_pair_map& map_socket_pair, fd_set& read_fd_set)
+{
+    read_active_pairs(map_socket_pair, read_fd_set);
+    read_pending_connections(map_socket_pair, read_fd_set);
+}
+
+bool flush_writable_endpoint(lfrp_socket* endpoint, fd_set& write_fd_set)
+{
+    return !endpoint || endpoint->event_flags != lfrp_op_write
+        || !FD_ISSET(endpoint->sock, &write_fd_set) || flush_select_send_queue(*endpoint);
+}
+
 void process_write(socket_pair_map& map_socket_pair, fd_set& write_fd_set)
 {
-    int result = 0;
     std::vector<int> deleted_pairs;
-    for (socket_pair_iterator iter = map_socket_pair.begin(); iter != map_socket_pair.end(); iter++)
+    for (auto& entry : map_socket_pair)
     {
-        socket_pair& pair = iter->second;
-        if (pair.server_side && FD_ISSET(pair.server_side->sock, &write_fd_set))
+        socket_pair& pair = entry.second;
+        if (!flush_writable_endpoint(pair.server_side, write_fd_set))
         {
-            if (pair.server_side->event_flags == lfrp_op_write)
-            {
-                bool error_code = false;
-                for (int i = 0; i < pair.server_side->send_queue.size(); i++)
-                {
-                    send_buffer& buf = pair.server_side->send_queue[i];
-
-                    //开始send
-                    //result = send(pair.server_side->sock, buf.buffer_ptr, buf.byte_length, lfrp_send_flags);
-                    int send_offset = 0;
-                    result = send(pair.server_side->sock, buf.buffer_ptr + send_offset, buf.byte_length - send_offset, lfrp_send_flags);
-                    while ((result > 0 && send_offset + result < buf.byte_length) || (result == socket_error && is_retryable_send_error(get_last_socket_error())))
-                    { // 缓冲区堵塞等一下重发
-                        if (result > 0 && result < buf.byte_length - send_offset)
-                        {
-                            lfrp_print_error("%s Tun %s,%d: send to Server err size %d send %d wsaerr WSAEWOULDBLOCK\n", get_current_time_string(), __FUNCTION__, __LINE__, buf.byte_length, result);
-                            send_offset += result;
-                        }
-                        else if (result == socket_error && is_retryable_send_error(get_last_socket_error()))
-                        {
-                            lfrp_print_error("%s Tun %s,%d: send to Server err size %d wsaerr WSAEWOULDBLOCK\n", get_current_time_string(), __FUNCTION__, __LINE__, buf.byte_length);
-                            lfrp_sleep(1);
-                        }
-                        result = send(pair.server_side->sock, buf.buffer_ptr + send_offset, buf.byte_length - send_offset, lfrp_send_flags);
-                    }
-                    //record_socket_data(record_type_stun_send, pair.server_side->sock, buf.buffer_ptr, buf.byte_length);
-                    delete[] buf.buffer_ptr;
-                    buf.buffer_ptr = nullptr;
-                    buf.byte_length = 0;
-
-                    if (result == socket_error || result == 0)
-                    {
-                        lfrp_print_error("%s Tun %s,%d: send to Server err %d to disconnect wsaerr %x", get_current_time_string(), __FUNCTION__, __LINE__, result, get_last_socket_error());
-                        // ServerTun断开，成对关掉，不需要通知，Server和Vistor两端断开会清理
-                        deleted_pairs.push_back(iter->first);
-                        close_server_socket(pair);
-
-                        error_code = true;
-                        break;  // socket异常不发剩余数据
-                    }
-                }
-                if (error_code)
-                    continue;
-
-                pair.server_side->send_queue.clear();
-                pair.server_side->event_flags = lfrp_op_read;
-            }
+            deleted_pairs.push_back(entry.first);
+            close_server_socket(pair);
+            continue;
         }
-        if (pair.visitor_side && FD_ISSET(pair.visitor_side->sock, &write_fd_set))
+
+        if (!flush_writable_endpoint(pair.visitor_side, write_fd_set))
         {
-            if (pair.visitor_side->event_flags == lfrp_op_write)
-            {
-                bool error_code = false;
-                for (int i = 0; i < pair.visitor_side->send_queue.size(); i++)
-                {
-                    send_buffer& buf = pair.visitor_side->send_queue[i];
-
-                    //开始send
-                    //result = send(pair.visitor_side->sock, buf.buffer_ptr, buf.byte_length, lfrp_send_flags);
-                    int send_offset = 0;
-                    result = send(pair.visitor_side->sock, buf.buffer_ptr + send_offset, buf.byte_length - send_offset, lfrp_send_flags);
-                    while ((result > 0 && result < buf.byte_length - send_offset) || (result == socket_error && is_retryable_send_error(get_last_socket_error())))
-                    { // 缓冲区堵塞等一下重发
-                        if (result > 0 && result < buf.byte_length - send_offset)
-                        {
-                            lfrp_print_error("%s Tun %s,%d: send to Vistor err size %d send %d wsaerr WSAEWOULDBLOCK\n", get_current_time_string(), __FUNCTION__, __LINE__, buf.byte_length, result);
-                            send_offset += result;
-                        }
-                        else if (result == socket_error && is_retryable_send_error(get_last_socket_error()))
-                        {
-                            lfrp_print_error("%s Tun %s,%d: send to Vistor err size %d wsaerr WSAEWOULDBLOCK\n", get_current_time_string(), __FUNCTION__, __LINE__, buf.byte_length);
-                            lfrp_sleep(1);
-                        }
-                        result = send(pair.visitor_side->sock, buf.buffer_ptr + send_offset, buf.byte_length - send_offset, lfrp_send_flags);
-                    }
-                    //record_socket_data(record_type_ctun_send, pair.visitor_side->sock, buf.buffer_ptr, buf.byte_length);
-                    delete[] buf.buffer_ptr;
-                    buf.buffer_ptr = nullptr;
-                    buf.byte_length = 0;
-
-                    if (result == socket_error || result == 0)
-                    {
-                        lfrp_print_error("%s Tun %s,%d: send to Vistor err %d to disconnect wsaerr %x\n", get_current_time_string(), __FUNCTION__, __LINE__, result, get_last_socket_error());
-                        // 访问者关闭，发结束消息给Server
-                        close_visitor_socket(pair);
-
-                        error_code = true;
-                        break; // socket异常不发剩余数据
-                    }
-                }
-                if (!error_code)
-                {
-                    pair.visitor_side->send_queue.clear();
-                    pair.visitor_side->event_flags = lfrp_op_read;
-                }
-            }
+            close_visitor_socket(pair);
         }
     }
 
-    // 删掉服务端断掉的
     delete_socket_pair_from_map(deleted_pairs, map_socket_pair);
 }
 

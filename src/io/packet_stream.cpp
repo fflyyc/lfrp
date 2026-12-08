@@ -229,7 +229,7 @@ int lfrp_recv(lfrp_socket* socket_state, record_type)
     return add_packet_recv_data(socket_state, data, count);
 }
 
-int add_tunnel_recv_data(lfrp_socket* socket_state, char* data, int count)
+int add_tunnel_recv_data(lfrp_socket* socket_state, char* data, int count, tunnel_receive_stage stage)
 {
     append_wire_bytes(*socket_state, data, count);
     const int available = socket_state->wire_buffered_length;
@@ -256,8 +256,13 @@ int add_tunnel_recv_data(lfrp_socket* socket_state, char* data, int count)
             break;
         }
         if (type_code != packet_type_heartbeat)
+        {
+            if (stage == tunnel_receive_stage::awaiting_auth)
+                return -110;
             break;
+        }
 
+        // A heartbeat can arrive before login and does not establish the connection.
         consumed += wire_length;
     }
 
@@ -266,7 +271,7 @@ int add_tunnel_recv_data(lfrp_socket* socket_state, char* data, int count)
     return result < 0 ? result : count;
 }
 
-int lfrp_tunnel_recv(lfrp_socket* socket_state, record_type)
+int lfrp_tunnel_recv(lfrp_socket* socket_state, tunnel_receive_stage stage)
 {
     if (socket_state == nullptr)
         return 0;
@@ -275,7 +280,7 @@ int lfrp_tunnel_recv(lfrp_socket* socket_state, record_type)
     const int count = recv(socket_state->sock, data, lfrp_recv_buffer_size, 0);
     if (count <= 0)
         return count;
-    return add_tunnel_recv_data(socket_state, data, count);
+    return add_tunnel_recv_data(socket_state, data, count, stage);
 }
 
 void fetch_one_packet(lfrp_socket* socket_state, char* destination_buffer)

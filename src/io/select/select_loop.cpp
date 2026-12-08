@@ -75,3 +75,37 @@ void close_lfrp_socket(lfrp_socket* socket_state)
     socket_state->clear_buffer();
     socket_state->sock = invalid_socket;
 }
+
+bool flush_select_send_queue(lfrp_socket& socket_state, int header_size)
+{
+    for (send_buffer& buffer : socket_state.send_queue)
+    {
+        int offset = header_size;
+        while (offset < buffer.byte_length)
+        {
+            int sent = send(socket_state.sock, buffer.buffer_ptr + offset,
+                buffer.byte_length - offset, lfrp_send_flags);
+            if (sent > 0)
+            {
+                offset += sent;
+                continue;
+            }
+
+            int error_code = sent == socket_error ? get_last_socket_error() : 0;
+            if (sent != socket_error || !is_retryable_send_error(error_code))
+            {
+                lfrp_print_error("%s %s: socket %llu send returned %d, error %d\n",
+                    get_current_time_string(), __FUNCTION__,
+                    static_cast<unsigned long long>(socket_state.sock), sent, error_code);
+                return false;
+            }
+            lfrp_sleep(1);
+        }
+        delete[] buffer.buffer_ptr;
+        buffer.buffer_ptr = nullptr;
+    }
+
+    socket_state.send_queue.clear();
+    socket_state.event_flags = lfrp_op_read;
+    return true;
+}

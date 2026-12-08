@@ -78,10 +78,10 @@ Windows 可用 PowerShell 调用本机 Visual Studio 的 C++ 工具链运行单�
 python tests/loopback.py --select x64/Debug --extended --restart
 ```
 
-传入 `--extended` 后，每种代理组合都会验证 1 字节至 128 KiB 的二进制回显、同一连接上的多次传输、分段发送和上游断开后的恢复。`--restart` 验证同模式下的多连接和服务端重启。传入 `--baseline-select` 或 `--baseline-epoll` 可与旧版二进制交错验证。
+传入 `--extended` 后，每种代理组合都会验证 1 字节至 128 KiB 的二进制回显、同一连接上的多次传输、分段发送和上游断开后的恢复。同模式组合还会向隧道端口发送扫描文本和认证前的业务包，验证隧道关闭异常连接，已有和新建业务连接仍可回显。`--restart` 验证同模式下的多连接和服务端重启。传入 `--baseline-select` 或 `--baseline-epoll` 可与旧版二进制交错验证。
 
 ## 明文调试
 
 隧道报文默认使用 AES。需要在本机查看明文报文时，在 `src/core/protocol/packet.cpp` 将 `encrypt_tunnel_packets` 改为 `false`，重新编译并运行 `lfrp_client`、`lfrp_tunnel` 和 `lfrp_server`。三个进程须使用相同设置。调试结束后将该值恢复为 `true` 并重新编译。
 
-明文构建可用 `make check test_args=--plaintext` 或 `.\tests\run_unit_tests.ps1 -Plaintext` 运行对应单测。回环测试命令相同。
+明文构建可用 `make check test_args=--plaintext` 或 `.\tests\run_unit_tests.ps1 -Plaintext` 运行对应单测。在回环测试命令中加 `--plaintext` 可使用明文报文样本。

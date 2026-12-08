@@ -829,6 +829,49 @@ int main_epoll(int epoll_fd, socket_handle& listening_socket)
     return result;
 }
 
+bool flush_epoll_send_queue(lfrp_socket& socket_state, int header_size, record_type trace_type)
+{
+    send_buffers& queue = socket_state.send_queue;
+    int finished = 0;
+    for (send_buffer& buffer : queue)
+    {
+        int offset = header_size + buffer.send_offset;
+        if (offset < buffer.byte_length)
+        {
+            int remaining = buffer.byte_length - offset;
+            int sent = send(socket_state.sock, buffer.buffer_ptr + offset, remaining, lfrp_send_flags);
+            if (sent > 0 && sent < remaining)
+            {
+                buffer.send_offset += sent;
+                break;
+            }
+            int error_code = sent == socket_error ? get_last_socket_error() : 0;
+            if (sent == socket_error && is_retryable_send_error(error_code))
+            {
+                break;
+            }
+            if (trace_type != record_type_unknown)
+            {
+                record_socket_data(trace_type, socket_state.sock, buffer.buffer_ptr, buffer.byte_length);
+            }
+            if (sent <= 0)
+            {
+                lfrp_print_error("%s %s: socket %d send returned %d, error %d\n",
+                    get_current_time_string(), __FUNCTION__, socket_state.sock, sent, error_code);
+                return false;
+            }
+        }
+
+        delete[] buffer.buffer_ptr;
+        buffer.buffer_ptr = nullptr;
+        ++finished;
+    }
+
+    // Keep the first unfinished buffer and its offset for the next writable event.
+    delete_buffer_items(queue, finished);
+    return true;
+}
+
 bool epoll_move_send_packet(lfrp_socket* source_socket, lfrp_socket* destination_socket)
 {
     bool send_to_destination = false;

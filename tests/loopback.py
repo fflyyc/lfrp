@@ -131,7 +131,40 @@ def verify_upstream_recovery(endpoint, upstream, processes):
     wait_for_echo(endpoint, processes)
 
 
-def run_case(label, client, tunnel, server, echo, builtin=False, exercise_lifecycle=False, extended=False):
+def verify_tunnel_rejects_invalid_input(tunnel_endpoint, proxy_endpoint, plaintext):
+    # Valid DataEnd from packet_golden.cpp, using the same local test key.
+    unauthenticated_data_end = bytes.fromhex(
+        'effeeffee7030000140000002a00000007000000' if plaintext else
+        '3726c767b202c0839472ee4ae7c2164c9040ed1bb18790190ae8f22c8db7ee74'
+    )
+    samples = (
+        ('scanner text', b'Cookie: mstshash = Administr\r\n'),
+        ('DataEnd before authentication', unauthenticated_data_end),
+    )
+    # epoll delays native socket close for up to one timer tick beyond its five-second grace period.
+    with ExitStack() as stack:
+        active = stack.enter_context(socket.create_connection(proxy_endpoint, timeout=8))
+        exchange_on_connection(active, b'active route before invalid tunnel input')
+        pending = []
+        for name, payload in samples:
+            connection = stack.enter_context(socket.create_connection(tunnel_endpoint, timeout=8))
+            connection.sendall(payload)
+            pending.append((name, connection))
+        for name, connection in pending:
+            try:
+                if connection.recv(1):
+                    raise AssertionError(f'{name}: tunnel returned unexpected data')
+            except (ConnectionResetError, ConnectionAbortedError):
+                pass
+            except TimeoutError as error:
+                raise AssertionError(f'{name}: tunnel did not close the connection') from error
+
+        exchange_on_connection(active, b'active route after invalid tunnel input')
+    exchange(proxy_endpoint, b'fresh route after invalid tunnel input')
+
+
+def run_case(label, client, tunnel, server, echo, builtin=False, exercise_lifecycle=False,
+             extended=False, plaintext=False):
     echo_port, tunnel_port, proxy_port = reserve_ports()
     key = 'lfrp-local-test!'
     host = '127.0.0.1'
@@ -173,6 +206,9 @@ def run_case(label, client, tunnel, server, echo, builtin=False, exercise_lifecy
             if extended:
                 verify_transfers(endpoint)
                 verify_upstream_recovery(endpoint, upstream, [process for _, process in processes])
+                if client == tunnel == server:
+                    verify_tunnel_rejects_invalid_input((host, int(tunnel_port)), endpoint, plaintext)
+                    print(f'PASS {tunnel.mode} invalid tunnel input and surviving routes', flush=True)
 
             if exercise_lifecycle:
                 with ExitStack() as connections:
@@ -227,6 +263,7 @@ def main():
     parser.add_argument('--baseline-epoll', type=Path, help='baseline epoll executable directory')
     parser.add_argument('--restart', action='store_true', help='restart the server on same-mode routes')
     parser.add_argument('--extended', action='store_true', help='check binary transfers and upstream recovery on every route')
+    parser.add_argument('--plaintext', action='store_true', help='use plaintext fixtures for a plaintext build')
     args = parser.parse_args()
     selected = Build(args.select.resolve(), 'select')
     builds = [selected]
@@ -238,7 +275,7 @@ def main():
         run_case(label, client, tunnel, server, client if same else selected, builtin=same)
         if args.extended:
             run_case(f'{label} binary transfers and upstream recovery', client, tunnel, server, selected,
-                     extended=True)
+                     extended=True, plaintext=args.plaintext)
         if same and args.restart:
             run_case(f'{label} overlapping connections and restart', client, tunnel, server, client,
                      exercise_lifecycle=True)

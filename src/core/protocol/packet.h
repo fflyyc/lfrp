@@ -26,6 +26,7 @@ enum packet_type
 
 void make_auth_packet(packet_buffer& buf, packet_type type, int service_number);
 void make_data_begin_packet(packet_buffer& buf, int socket_id, int sequence);
+void make_data_packet(packet_buffer& buf, int socket_id, int sequence, const char* data, int count);
 void make_heartbeat_packet(packet_buffer& buf);
 void make_data_end_packet(packet_buffer& buf, int socket_id, int sequence);
 void make_tunnel_end_packet(packet_buffer& buf);
