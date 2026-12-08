@@ -1,5 +1,6 @@
 #include "io/select/select_loop.h"
 #include "core/logging.h"
+#include "io/sequence_state.h"
 #include "io/socket_connect.h"
 
 void lfrp_set_fds(lfrp_socket* socket_state, fd_set& read_fd_set, fd_set& write_fd_set)
@@ -52,9 +53,10 @@ int check_connected(socket_handle& connecting_socket)
 
 int connect_socket(socket_handle& connecting_socket, const char* ip_address, int port)
 {
-    if (pre_connect_socket(connecting_socket, ip_address, port) < 0)
+    const int setup = pre_connect_socket(connecting_socket, ip_address, port);
+    if (setup < 0)
     {
-        return 0;
+        return setup;
     }
 
     process_connect_socket(connecting_socket, ip_address, port);
@@ -69,6 +71,7 @@ void close_lfrp_socket(lfrp_socket* socket_state)
 
     if (socket_state->sock != invalid_socket)
     {
+        remove_sequence_key(socket_state->sock);
         close_native_socket(socket_state->sock);
     }
 

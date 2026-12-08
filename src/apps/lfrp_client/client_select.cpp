@@ -17,15 +17,16 @@ client_config active_config;
 // 客户侧连接失败，需要通知服务侧清掉这条连接
 void do_bus_socket_err(lfrp_socket* socket_state, lfrp_socket* tunnel_socket)
 {
+    if (!tunnel_socket || tunnel_socket->sock == invalid_socket)
+    {
+        return;
+    }
+
     send_buffer buf;
     int sequence = get_next_sequence(seq_client, socket_state->sock);
-    remove_sequence_key(socket_state->sock);
     make_data_end_packet(buf, socket_state->socket_id, sequence);
-    if (tunnel_socket && tunnel_socket->sock != invalid_socket)
-    {
-        queue_wire_packet(*tunnel_socket, buf);
-        tunnel_socket->event_flags = lfrp_op_write;
-    }
+    queue_wire_packet(*tunnel_socket, buf);
+    tunnel_socket->event_flags = lfrp_op_write;
 }
 
 void handle_tunnel_packet(lfrp_socket* tunnel_socket, socket_map& map_local_svr)
@@ -37,7 +38,6 @@ void handle_tunnel_packet(lfrp_socket* tunnel_socket, socket_map& map_local_svr)
         {
             lfrp_print_error("%s Svr %s,%d: Svr SocketID %d disconnect because Cli send DataEnd\n", get_current_time_string(), __FUNCTION__, __LINE__, iter->second->sock);
             // 服务侧断开，也要同时断开业务侧连接
-            remove_sequence_key(iter->second->sock);  // 客户端断开，从map中删除
             close_lfrp_socket(iter->second);
             delete iter->second;
             map_local_svr.erase(iter);
@@ -65,10 +65,10 @@ void handle_tunnel_packet(lfrp_socket* tunnel_socket, socket_map& map_local_svr)
         {
             // 客户侧连接失败，需要通知服务侧清掉这条连接，此时SocketID用包里的，seq为0
             //do_bus_socket_err(socket_state, tunnel_socket);
-            send_buffer buf;
-            make_data_end_packet(buf, tunnel_socket->socket_id, 0);
-            if (tunnel_socket && tunnel_socket->sock != invalid_socket)
+            if (tunnel_socket->sock != invalid_socket)
             {
+                send_buffer buf;
+                make_data_end_packet(buf, tunnel_socket->socket_id, 0);
                 queue_wire_packet(*tunnel_socket, buf);
                 tunnel_socket->event_flags = lfrp_op_write;
             }
@@ -111,12 +111,9 @@ int read_tunnel_socket(lfrp_socket* tunnel_socket, socket_map& map_local_svr)
         // 通道关闭，所有客户侧连接清掉
         for (socket_map::iterator iter = map_local_svr.begin(); iter != map_local_svr.end(); iter++)
         {
-            if (iter->second->sock != invalid_socket)
-            {
-                lfrp_print_error("%s Svr %s,%d: Svr SocketID %d disconnect because tun socket disconnect\n", get_current_time_string(), __FUNCTION__, __LINE__, iter->second->sock);
-                close_lfrp_socket(iter->second);
-                delete iter->second;
-            }
+            lfrp_print_error("%s Svr %s,%d: Svr SocketID %d disconnect because tun socket disconnect\n", get_current_time_string(), __FUNCTION__, __LINE__, iter->second->sock);
+            close_lfrp_socket(iter->second);
+            delete iter->second;
         }
         map_local_svr.clear();
         return -1;

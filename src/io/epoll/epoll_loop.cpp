@@ -179,7 +179,7 @@ int epoll_post_connect_socket(socket_handle epoll_fd, socket_handle& connecting_
 {
     if (result < 0 && errno != EINPROGRESS)
     {
-        close(connecting_socket);
+        // The caller removes the registered instance and closes its socket.
         lfrp_print_error("%s %s,%d: connect socket %s:%d error %d\n", get_current_time_string(), __FUNCTION__, __LINE__, ip_address, port, errno);
         return -1;
     }
@@ -1045,8 +1045,8 @@ void connect_worker(std::string host, int port)
                 socket_state->service_number = service_num;
                 if (pre_connect_socket(socket_state->sock, ip_addr, port) != 0)
                 {
-                    socket_state->sock = invalid_socket;
                     lfrp_print_error("%s connect() Tun Failed: %d\n", get_current_time_string(), get_last_socket_error());
+                    delete socket_state;
                 }
                 else
                 {
@@ -1260,6 +1260,12 @@ int send_service_heartbeat(int sock)
     return 0;
 }
 
+
+void close_business_socket(int index, lfrp_socket* socket_state)
+{
+    remove_sequence_key(index, socket_state->sock);
+    close_lfrp_socket(socket_state);
+}
 
 void close_lfrp_socket(lfrp_socket* socket_state)
 {

@@ -221,8 +221,9 @@ void echo_connect_worker(int index, const char* ip_addr, int port)
         {
             if (pre_connect_socket(socket_state->sock, ip_addr, port) != 0)
             {
-                socket_state->sock = invalid_socket;
                 lfrp_print_error("%s connect() Tun Failed: %d\n", get_current_time_string(), get_last_socket_error());
+                delete socket_state;
+                ++close_count;
             }
             else
             {
@@ -238,9 +239,10 @@ void echo_connect_worker(int index, const char* ip_addr, int port)
                 if (result < 0)
                 {
                     lfrp_print_error("%s %s,%d: epoll_post_connect_socket error: %d\n", get_current_time_string(), __FUNCTION__, __LINE__, result);
+                    echo_remove_sock_from_instance_map(sock);
                     close_lfrp_socket(socket_state);
                     delete socket_state;
-                    sock = invalid_socket;
+                    ++close_count;
                 }
                 else
                 {

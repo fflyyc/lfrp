@@ -101,7 +101,16 @@ int echo_server_write(int index, int sock)
 }
 int echo_server_close(int index, int sock)
 {
-    //close(sock);
+    auto& socket_data = socket_data_maps[index];
+    auto pending = socket_data.find(sock);
+    if (pending != socket_data.end())
+    {
+        for (auto& buffer : pending->second)
+        {
+            delete[] buffer.buffer_ptr;
+        }
+        socket_data.erase(pending);
+    }
     close_socket_instance(index, sock);
 
     return 0;

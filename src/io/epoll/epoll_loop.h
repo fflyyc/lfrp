@@ -77,6 +77,7 @@ int fire_close_event(int sock);					// 异常关闭事件
 int fire_trans_event(int sock);					// 转换事件，都是socket刚连接好后，或者刚收到第一组包时需要转到对应线程处理
 int fire_heartbeat_event(int sock);                    // 发送心跳事件
 int close_socket_instance(int index, int sock);
+void close_business_socket(int index, lfrp_socket* socket_state);
 int add_delay_close(int sock);                    // 延迟几秒关闭，避免socket快速复用，而部分内存没及时清掉
 int fire_delay_close();
 void set_bus_worker_callbacks(fn_bus_read fn_read, fn_bus_write fn_write, fn_bus_close fn_close, fn_bus_trans fn_trans, fn_bus_post_accept fn_post_accept, fn_bus_timer fn_timer);
