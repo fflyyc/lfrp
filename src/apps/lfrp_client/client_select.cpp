@@ -1,8 +1,15 @@
 #include "client_config.h"
-#include "global.h"
-#include "aes.h"
+#include "core/logging.h"
+#include "io/packet_stream.h"
+#include "io/sequence_state.h"
+#include "io/socket_connect.h"
+#include "core/crypto/aes.h"
 #include "io/select/select_loop.h"
 #include <algorithm>
+#include <cstdlib>
+#include <cstring>
+#include <thread>
+
 
 namespace
 {
@@ -349,13 +356,7 @@ int process_write(lfrp_socket* tunnel_socket, socket_map& map_svr, fd_set& write
 void send_tun_login(lfrp_socket* tunnel_socket)
 {
     send_buffer buf;
-    buf.buffer_ptr = new char[lfrp_pack_size_auth];
-    buf.byte_length = lfrp_pack_size_auth;
-    int* data_ptr = (int*)buf.buffer_ptr;
-    data_ptr[0] = lfrp_magic_number;
-    data_ptr[1] = packet_type_auth_visitor;
-    data_ptr[2] = lfrp_pack_size_auth;
-    data_ptr[3] = active_config.service_number;
+    make_auth_packet(buf, packet_type_auth_visitor, active_config.service_number);
     tunnel_socket->send_queue.push_back(buf);
     tunnel_socket->event_flags = lfrp_op_write;
 }
@@ -363,14 +364,8 @@ void send_tun_login(lfrp_socket* tunnel_socket)
 void send_new_client_begin(lfrp_socket* socket_state, lfrp_socket* tunnel_socket)
 {
     send_buffer buf;
-    buf.buffer_ptr = new char[lfrp_pack_size_data_beg];
-    buf.byte_length = lfrp_pack_size_data_beg;
-    int* data_ptr = (int*)buf.buffer_ptr;
-    data_ptr[0] = lfrp_magic_number;
-    data_ptr[1] = packet_type_data_begin;
-    data_ptr[2] = lfrp_pack_size_data_beg;
-    data_ptr[3] = socket_state->sock;
-    data_ptr[4] = get_next_sequence(seq_client, socket_state->sock);
+    const int sequence = get_next_sequence(seq_client, socket_state->sock);
+    make_data_begin_packet(buf, socket_state->socket_id, sequence);
     tunnel_socket->send_queue.push_back(buf);
     tunnel_socket->event_flags = lfrp_op_write;
 }

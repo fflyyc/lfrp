@@ -50,4 +50,22 @@ The startup commands of all programs are as follows：
 ## Linux调试: 
 1. cd到目录下make (在centos7需要安装c++17, 使用命令yum install centos-release-scl; yum install devtoolset-9-toolchain; scl enable devtoolset-9 bash再make，且每次重开窗口要再scl enable)；
 2. 直接运行./bin目录下的5个执行程序（无需参数），前四个没有启动顺序要求，只要最后启动echo_client即可；
-3. 具体调试代码，建议使用windows调试。
+3. 使用 `make io=select` 构建 select 版，在 `build/linux/select/bin/` 运行对应程序。两种模式各自使用 `build/linux/<模式>/obj/`，可以在同一工作区构建。
+
+## 源码目录
+
+- `src/apps/` 按程序组织，每个程序有一个入口文件和按 I/O 模型选择的实现。
+- `src/platform/` 提供 Windows 和 Linux 的原生 socket 操作。
+- `src/io/` 管理连接、收发流和事件循环。Windows 使用 select，Linux 可选 select 或 epoll。
+- `src/core/` 包含报文编解码、AES、缓冲区和日志。
+
+## 本地回归验证
+
+Linux 构建两种模式后，可校验基线报文和 AES 字节，并运行三段代理的 8 种组合。
+
+```sh
+make check_packets
+python3 tests/loopback.py --select build/linux/select/bin --epoll bin --restart
+```
+
+Windows 用 VS 构建后，向回环脚本传入现有 EXE 目录作为 `--select`。传入 `--baseline-select` 和 `--baseline-epoll` 可与旧版二进制交错验证。

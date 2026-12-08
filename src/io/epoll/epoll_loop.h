@@ -1,6 +1,5 @@
 #pragma once
 
-#include <atomic>
 #include <sys/epoll.h>
 
 // 配置断开事件EPOLLRDHUP，配置EPOLLONESHOT避免多触发
@@ -18,12 +17,19 @@
 
 #define lfrp_default_epoll_service_num   16  // 在阿里云海外服务做lfrp_tunnel时，会有明显的丢包，导致整个ServiceNum通道重连，分多点减少影响
 
-#include "global.h"
+#include "io/sequence_state.h"
+#include "io/socket_state.h"
+
+#include <condition_variable>
+#include <mutex>
+#include <shared_mutex>
+#include <string>
+#include <vector>
 
 extern int epoll_fd;
 extern int thread_count;
-extern std::atomic<bool> exit_requested;
-extern int pipe_fds[2];
+bool epoll_stop_requested();
+void request_epoll_stop();
 typedef std::shared_lock<std::shared_mutex> read_lock; // 读锁
 typedef std::lock_guard<std::shared_mutex> write_lock; // 写锁
 
@@ -85,7 +91,7 @@ void remove_sequence_key(int index, int socket_id);
 *  connect相关，指的是Cli和Svr连接Tun部分的connect管理
 */
 #define lfrp_make_socket_map_key(x,y) (((int64_t)x << 32) + y)
-extern std::vector<int> service_numbers;
+int service_for_client_socket(int sock);
 void connect_worker(std::string host, int port);
 int fire_connect_event(int service_num);
 int add_delayed_reconnect(int service_num);         // 添加延迟连接

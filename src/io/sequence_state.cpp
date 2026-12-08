@@ -1,0 +1,47 @@
+#include "io/sequence_state.h"
+#include "platform/socket_ops.h"
+
+#include <cstdlib>
+
+
+static sequence_map map_seq;
+int get_next_sequence(sequence_kind type_code, int socket_id)
+{
+    // 无效连接或者刚开始连接Seq都为0
+    if (socket_id == invalid_socket)
+    {
+        return 0;
+    }
+
+    int result_sequence = 0;
+    sequence_map::iterator iter = map_seq.find(socket_id);
+    if (iter == map_seq.end())
+    {
+        int sequence_start = 0;
+        if (type_code == seq_client)
+        {
+            sequence_start = lfrp_seq_client_beg;
+        }
+        else
+        {
+            sequence_start = lfrp_seq_server_beg;
+        }
+        result_sequence = sequence_start;
+        map_seq.insert(std::make_pair(socket_id, sequence_start+1));
+    }
+    else
+    {
+        result_sequence = iter->second;
+        iter->second++;
+    }
+    return result_sequence;
+}
+
+void remove_sequence_key(int socket_id)
+{
+    sequence_map::iterator iter = map_seq.find(socket_id);
+    if (iter != map_seq.end())
+    {
+        map_seq.erase(iter);
+    }
+}

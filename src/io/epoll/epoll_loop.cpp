@@ -1,5 +1,15 @@
 #include "io/epoll/epoll_loop.h"
-#include "aes.h"
+#include "core/crypto/aes.h"
+#include "io/packet_stream.h"
+#include "io/socket_connect.h"
+
+#include <atomic>
+#include <condition_variable>
+#include <cstdlib>
+#include <cstring>
+#include <mutex>
+#include <shared_mutex>
+#include <thread>
 
 #include <sys/resource.h>
 #include <sys/timerfd.h>
@@ -10,46 +20,57 @@ int epoll_fd = 0;
 int thread_count = 1;
 
 // 管道用于同步epoll的add和del到主线程
-int pipe_fds[2] = {-1};
+static int pipe_fds[2] = {-1};
 
 // 定时器描述符
-int timer_fd = -1;
+static int timer_fd = -1;
 
 // 全局sock对实例的映射字典
-std::shared_mutex mtx_sock_to_instance;
-std::map<int, lfrp_socket*> map_sock_to_class;
+static std::shared_mutex mtx_sock_to_instance;
+static std::map<int, lfrp_socket*> map_sock_to_class;
 
 // 工作线程同步事件相关
-std::atomic<bool> exit_requested{false};
-std::condition_variable* worker_conditions = nullptr;
-std::mutex* worker_mutexes = nullptr;
-std::thread** worker_threads = nullptr;
-int* worker_flag_array = nullptr;
-std::vector<int>* receive_socket_queues = nullptr;
-std::vector<int>* send_socket_queues = nullptr;
-std::vector<int>* close_socket_queues = nullptr;
-std::vector<int>* transfer_socket_queues = nullptr;
-std::vector<int>* heartbeat_socket_queues = nullptr;
-sequence_map* sequence_maps = nullptr;
+static std::atomic<bool> exit_requested{false};
+
+bool epoll_stop_requested()
+{
+    return exit_requested;
+}
+
+void request_epoll_stop()
+{
+    exit_requested = true;
+}
+
+static std::condition_variable* worker_conditions = nullptr;
+static std::mutex* worker_mutexes = nullptr;
+static std::thread** worker_threads = nullptr;
+static int* worker_flag_array = nullptr;
+static std::vector<int>* receive_socket_queues = nullptr;
+static std::vector<int>* send_socket_queues = nullptr;
+static std::vector<int>* close_socket_queues = nullptr;
+static std::vector<int>* transfer_socket_queues = nullptr;
+static std::vector<int>* heartbeat_socket_queues = nullptr;
+static sequence_map* sequence_maps = nullptr;
 
 // 业务回调
-fn_bus_read fn_bus_read_callback = nullptr;
-fn_bus_write fn_bus_write_callback = nullptr;
-fn_bus_close fn_bus_close_callback = nullptr;
-fn_bus_trans fn_bus_trans_callback = nullptr;
-fn_bus_post_accept fn_bus_post_accept_callback = nullptr;
-fn_bus_timer fn_bus_timer_callback = nullptr;
+static fn_bus_read fn_bus_read_callback = nullptr;
+static fn_bus_write fn_bus_write_callback = nullptr;
+static fn_bus_close fn_bus_close_callback = nullptr;
+static fn_bus_trans fn_bus_trans_callback = nullptr;
+static fn_bus_post_accept fn_bus_post_accept_callback = nullptr;
+static fn_bus_timer fn_bus_timer_callback = nullptr;
 
 // sock到serverNumber的字典
-std::shared_mutex mtx_sock_to_svr_num;
-std::map<int, int> map_sock_to_service_num;
+static std::shared_mutex mtx_sock_to_svr_num;
+static std::map<int, int> map_sock_to_service_num;
 
 // 重连相关
-std::mutex mtx_re_connect;
-std::map<int, unsigned int>  map_service_num_to_time;        // 发送重连时间，收到新的会更新时间
+static std::mutex mtx_re_connect;
+static std::map<int, unsigned int>  map_service_num_to_time;        // 发送重连时间，收到新的会更新时间
 // 关闭相关
-std::mutex mtx_delay_close;
-std::map<int, unsigned int>  map_close_sock_to_time;        // 发送重连时间，收到新的会更新时间
+static std::mutex mtx_delay_close;
+static std::map<int, unsigned int>  map_close_sock_to_time;        // 发送重连时间，收到新的会更新时间
 
 void add_sock_to_instance_map(int sock, lfrp_socket* socket_state)
 {
@@ -459,8 +480,8 @@ void set_service_number(int sock, int service_num)
 }
 
 // sock到serverNumber的字典
-std::shared_mutex mtx_svr_num_to_sock;
-std::map<int, int> map_svr_num_to_sock;
+static std::shared_mutex mtx_svr_num_to_sock;
+static std::map<int, int> map_svr_num_to_sock;
 int get_socket_by_service_number(int service_num)
 {
     int sock = -1;
@@ -895,7 +916,31 @@ void remove_sequence_key(int index, int socket_id)
 /*
 *  connect相关，指的是Cli和Svr连接Tun部分的connect管理
 */
-std::vector<int> service_numbers;
+static std::vector<int> service_numbers;
+
+int service_for_client_socket(int sock)
+{
+    return service_numbers[abs(sock) % service_numbers.size()];
+}
+
+
+static std::vector<std::string> split_string(const std::string& str, char delim)
+{
+    std::size_t previous = 0;
+    std::size_t current = str.find(delim);
+    std::vector<std::string> elems;
+    while (current != std::string::npos) {
+        if (current > previous) {
+            elems.push_back(str.substr(previous, current - previous));
+        }
+        previous = current + 1;
+        current = str.find(delim, previous);
+    }
+    if (previous != str.size()) {
+        elems.push_back(str.substr(previous));
+    }
+    return elems;
+}
 
 void configure_service_numbers(const std::vector<std::string>& ranges)
 {
@@ -923,10 +968,10 @@ void configure_service_numbers(const std::vector<std::string>& ranges)
             service_numbers.push_back(service);
     }
 }
-std::vector<int> pending_service_connections;
-std::condition_variable cv_connect;
-std::mutex mtx_connect;
-int connect_flag = 0;
+static std::vector<int> pending_service_connections;
+static std::condition_variable cv_connect;
+static std::mutex mtx_connect;
+static int connect_flag = 0;
 void connect_worker(std::string host, int port)
 {
     const char* ip_addr = host.c_str();

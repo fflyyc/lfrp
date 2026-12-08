@@ -1,9 +1,9 @@
 #pragma once
 
 #include <string>
+#include <vector>
 
 int default_business_port();
-#include <vector>
 
 struct server_config
 {

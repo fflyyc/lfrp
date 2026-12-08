@@ -1,5 +1,12 @@
 #include "echo_client.h"
 #include "io/epoll/epoll_loop.h"
+#include "io/packet_stream.h"
+#include "io/socket_connect.h"
+
+#include <cstring>
+#include <mutex>
+#include <shared_mutex>
+#include <thread>
 
 #include<sys/time.h>
 #include <atomic>
@@ -98,7 +105,7 @@ int echo_client_close(int index, int sock)
 
     if (close_count == lfrp_test_loop_count * thread_count)
     {
-        exit_requested = true;
+        request_epoll_stop();
     }
 
     return 0;
@@ -194,7 +201,7 @@ void echo_connect_worker(int index, const char* ip_addr, int port)
 {
     for (size_t i = 0; i < lfrp_test_loop_count; i++)
     {
-        if (exit_requested)
+        if (epoll_stop_requested())
         {
             return;
         }
@@ -252,7 +259,7 @@ int echo_client_timer()
 {
     common_timer();
 
-    if (!exit_requested)
+    if (!epoll_stop_requested())
     {
         struct timeval end_time_value;
         gettimeofday(&end_time_value, NULL);
@@ -261,7 +268,7 @@ int echo_client_timer()
         end_time = end_time > 5 ? end_time / 2 : end_time;
         if (elapsed_ms > 30 * 1000/*end_time*/)  // todo, 超过时间根据机器情况设置
         {
-            exit_requested = true;
+            request_epoll_stop();
         }
     }
     return 0;
@@ -289,7 +296,7 @@ int main_echo_epoll(const std::string& ip, int port)
 
     socket_handle listening_socket = invalid_socket;
     main_epoll(epoll_fd, listening_socket);
-    exit_requested = true;
+    request_epoll_stop();
     for (auto& thread : echo_client_threads)
         thread.join();
     exit_worker_threads();

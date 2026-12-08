@@ -1,7 +1,10 @@
 #include "server_config.h"
-#include "global.h"
-#include "aes.h"
+#include "core/logging.h"
+#include "core/crypto/aes.h"
+#include "io/socket_connect.h"
 
+#include <cstdlib>
+#include <cstring>
 int main(int argc, char** argv)
 {
     server_config config;

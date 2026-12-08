@@ -1,5 +1,12 @@
 #include "echo_server.h"
 #include "io/epoll/epoll_loop.h"
+#include "io/packet_stream.h"
+#include "io/socket_connect.h"
+
+#include <cstring>
+#include <mutex>
+#include <shared_mutex>
+#include <thread>
 
 #define lfrp_ip "127.0.0.1"
 constexpr int lfrp_max_send_size = 512;
@@ -128,7 +135,7 @@ int main_echo_epoll(int port)
     };
 
     main_epoll(epoll_fd, listening_socket);
-    exit_requested = true;
+    request_epoll_stop();
 
     return 0;
 }

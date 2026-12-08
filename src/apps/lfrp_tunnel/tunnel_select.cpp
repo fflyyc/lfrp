@@ -1,39 +1,20 @@
 #include "tunnel_config.h"
-#include "global.h"
-#include "aes.h"
+#include "core/logging.h"
+#include "io/packet_stream.h"
+#include "tunnel_connections.h"
+#include "io/socket_connect.h"
+#include "core/crypto/aes.h"
 #include "io/select/select_loop.h"
 #include <algorithm>
+#include <cstdlib>
+#include <cstring>
+#include <thread>
+
 
 namespace
 {
 socket_pair_map map_socket_pair;   // 提供服务和访问者对
 socket_vector sockets;          // 刚建立连接，还未判断类型的临时socket
-
-void close_server_socket(socket_pair& pair)
-{
-    close_lfrp_socket(pair.server_side);
-    if (pair.visitor_side)
-    {
-        lfrp_print_error("%s Tun %s,%d: Vistor SocketID %d disconnect because server disconnet\n", get_current_time_string(), __FUNCTION__, __LINE__, pair.visitor_side->sock);
-        close_lfrp_socket(pair.visitor_side);
-    }
-}
-
-void close_visitor_socket(socket_pair& pair)
-{
-    // 访问者关闭，发结束消息给Server
-    send_buffer buf;
-    make_tunnel_end_packet(buf);
-#ifdef lfrp_use_aes
-    // lfrp_tunnel的send_queue里存AES加密后的数据，避免重复加解密
-    encrypt_buffer(buf);
-#endif
-    pair.server_side->send_queue.push_back(buf);
-    pair.server_side->event_flags = lfrp_op_write;
-    close_lfrp_socket(pair.visitor_side);
-    delete pair.visitor_side;
-    pair.visitor_side = nullptr;
-}
 
 void delete_socket_pair_from_map(std::vector<int>& deleted_pairs, socket_pair_map& map_socket_pair)
 {
@@ -79,6 +60,7 @@ void process_read(socket_pair_map& map_socket_pair, fd_set& read_fd_set)
                 // ServerTun断开，成对关掉，不需要通知，Server和Vistor两端断开会清理
                 deleted_pairs.push_back(iter->first);
                 close_server_socket(pair);
+                continue;
             }
             else
             {
@@ -331,11 +313,11 @@ void process_write(socket_pair_map& map_socket_pair, fd_set& write_fd_set)
                         break;  // socket异常不发剩余数据
                     }
                 }
-                if (!error_code)
-                {
-                    pair.server_side->send_queue.clear();
-                    pair.server_side->event_flags = lfrp_op_read;
-                }
+                if (error_code)
+                    continue;
+
+                pair.server_side->send_queue.clear();
+                pair.server_side->event_flags = lfrp_op_read;
             }
         }
         if (pair.visitor_side && FD_ISSET(pair.visitor_side->sock, &write_fd_set))

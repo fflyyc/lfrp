@@ -1,21 +1,21 @@
 #include "client_config.h"
-#include "global.h"
-#include "aes.h"
+#include "core/logging.h"
+#include "io/packet_stream.h"
+#include "io/sequence_state.h"
+#include "core/crypto/aes.h"
 #include "io/epoll/epoll_loop.h"
 #include <atomic>
+#include <cstdlib>
+#include <cstring>
+#include <thread>
+
 
 namespace
 {
 void send_tun_login(lfrp_socket* tunnel_socket)
 {
     send_buffer buf;
-    buf.buffer_ptr = new char[lfrp_pack_size_auth];
-    buf.byte_length = lfrp_pack_size_auth;
-    int* data_ptr = (int*)buf.buffer_ptr;
-    data_ptr[0] = lfrp_magic_number;
-    data_ptr[1] = packet_type_auth_visitor;
-    data_ptr[2] = lfrp_pack_size_auth;
-    data_ptr[3] = tunnel_socket->service_number;
+    make_auth_packet(buf, packet_type_auth_visitor, tunnel_socket->service_number);
     tunnel_socket->send_queue.push_back(buf);
     tunnel_socket->event_flags = lfrp_op_write;
 }
@@ -26,15 +26,9 @@ std::atomic<int> next_client_virtual_id(0);
 void send_new_client_begin(int index, lfrp_socket* socket_state, lfrp_socket* tunnel_socket)
 {
     send_buffer buf;
-    buf.buffer_ptr = new char[lfrp_pack_size_data_beg];
-    buf.byte_length = lfrp_pack_size_data_beg;
     buf.created_at_seconds = get_current_milliseconds();
-    int* data_ptr = (int*)buf.buffer_ptr;
-    data_ptr[0] = lfrp_magic_number;
-    data_ptr[1] = packet_type_data_begin;
-    data_ptr[2] = lfrp_pack_size_data_beg;
-    data_ptr[3] = socket_state->socket_id;
-    data_ptr[4] = get_next_sequence(index, seq_client, socket_state->sock);
+    const int sequence = get_next_sequence(index, seq_client, socket_state->sock);
+    make_data_begin_packet(buf, socket_state->socket_id, sequence);
     tunnel_socket->send_queue.push_back(buf);
     tunnel_socket->event_flags = lfrp_op_write;
 }
@@ -57,7 +51,7 @@ void do_bus_socket_err(int index, lfrp_socket* socket_state, lfrp_socket* tunnel
 int get_client_service_number(lfrp_socket* socket_state)
 {
     // 根据sock决定使用那个ServiceNumber，虽然通道使用VID，但这个是工作线程分配，不影响
-    return service_numbers[abs(socket_state->sock) % service_numbers.size()];
+    return service_for_client_socket(socket_state->sock);
 }
 int get_client_thread_index(lfrp_socket* socket_state)
 {
@@ -596,6 +590,6 @@ int run_client(const client_config& config)
 
     fire_connect_event(-1);
     main_epoll(epoll_fd, listening_socket);
-    exit_requested = true;
+    request_epoll_stop();
     return 0;
 }

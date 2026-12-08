@@ -1,4 +1,6 @@
 #include "io/select/select_loop.h"
+#include "core/logging.h"
+#include "io/socket_connect.h"
 
 void lfrp_set_fds(lfrp_socket* socket_state, fd_set& read_fd_set, fd_set& write_fd_set)
 {

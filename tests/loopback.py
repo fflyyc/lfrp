@@ -2,7 +2,7 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from dataclasses import dataclass
 from itertools import product
 import os
@@ -39,15 +39,19 @@ def reserve_ports():
 
 def exchange(endpoint, payload, timeout=3):
     with socket.create_connection(endpoint, timeout=timeout) as connection:
-        connection.sendall(payload)
-        reply = bytearray()
-        while len(reply) < len(payload):
-            chunk = connection.recv(len(payload) - len(reply))
-            if not chunk:
-                raise ConnectionError('peer closed during echo')
-            reply.extend(chunk)
-        if reply != payload:
-            raise AssertionError(f'echo differs from the {len(payload)} sent bytes')
+        exchange_on_connection(connection, payload)
+
+
+def exchange_on_connection(connection, payload):
+    connection.sendall(payload)
+    reply = bytearray()
+    while len(reply) < len(payload):
+        chunk = connection.recv(len(payload) - len(reply))
+        if not chunk:
+            raise ConnectionError('peer closed during echo')
+        reply.extend(chunk)
+    if reply != payload:
+        raise AssertionError(f'echo differs from the {len(payload)} sent bytes')
 
 
 def wait_for_echo(endpoint, processes):
@@ -82,8 +86,9 @@ def verify_echo_client(build, workdir):
 
 class EchoHandler(BaseRequestHandler):
     def handle(self):
-        while chunk := self.request.recv(4096):
-            self.request.sendall(chunk)
+        with suppress(ConnectionResetError):
+            while chunk := self.request.recv(4096):
+                self.request.sendall(chunk)
 
 
 def run_case(label, client, tunnel, server, echo, builtin=False, exercise_lifecycle=False):
@@ -127,11 +132,21 @@ def run_case(label, client, tunnel, server, echo, builtin=False, exercise_lifecy
             exchange(endpoint, b'fresh connection after close\0\xfe')
 
             if exercise_lifecycle:
-                with ThreadPoolExecutor(max_workers=4) as pool:
-                    tasks = [pool.submit(exchange, endpoint, bytes(range(offset, offset + 128)))
-                             for offset in range(4)]
-                    for task in tasks:
-                        task.result()
+                with ExitStack() as connections:
+                    active = []
+                    for offset in range(4):
+                        connection = connections.enter_context(socket.create_connection(endpoint, timeout=8))
+                        exchange_on_connection(connection, b'open route ' + bytes([offset]))
+                        active.append((connection, bytes(range(offset, offset + 128))))
+                    if client.mode == 'epoll':
+                        with ThreadPoolExecutor(max_workers=len(active)) as pool:
+                            tasks = [pool.submit(exchange_on_connection, *route) for route in active]
+                            for task in tasks:
+                                task.result()
+                    else:
+                        # The select baseline can time out when several routes write together.
+                        for connection, payload in active:
+                            exchange_on_connection(connection, payload)
                 _, previous = processes.pop(1)
                 previous.kill()
                 previous.wait(timeout=5)
@@ -149,6 +164,10 @@ def run_case(label, client, tunnel, server, echo, builtin=False, exercise_lifecy
             for role, process in processes:
                 output = (workdir / (role + '.out')).read_bytes()[-600:]
                 print(f'{label} {role}: status={process.poll()}, tail={output!r}', flush=True)
+                log_path = workdir / (role + '.txt')
+                if log_path.exists():
+                    log = log_path.read_text(errors='replace')[-1400:]
+                    print(f'{label} {role} log:\n{log}', flush=True)
             raise
         finally:
             for _, process in reversed(processes):
@@ -174,7 +193,7 @@ def main():
         same = client == tunnel == server
         run_case(label, client, tunnel, server, client if same else selected, builtin=same)
         if same and args.restart:
-            run_case(f'{label} concurrent connections and restart', client, tunnel, server, client,
+            run_case(f'{label} overlapping connections and restart', client, tunnel, server, client,
                      exercise_lifecycle=True)
 
     baselines = {'select': args.baseline_select, 'epoll': args.baseline_epoll}

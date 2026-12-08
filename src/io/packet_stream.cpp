@@ -1,197 +1,10 @@
-// global.cpp
-//
+#include "io/packet_stream.h"
+#include "core/crypto/aes.h"
 
-#include <iostream>
-#include <stdlib.h>
-#include <stdio.h>
-#include <string.h>
-#include <map>
-#include <vector>
-#include "global.h"
-#include "aes.h"
-#include <cstdarg>
-#include <ctime>
+#include <cstring>
 
-lfrp_socket::lfrp_socket()
+namespace
 {
-    init_member();
-}
-
-lfrp_socket::~lfrp_socket()
-{
-    clear_buffer();
-}
-
-void lfrp_socket::init_member()
-{
-    sock = invalid_socket;
-    event_flags = 0;
-    packet_magic = lfrp_magic_number;
-    type_code = packet_type_unknown;
-    packet_length = 0;
-    service_number = -1;
-    socket_id = invalid_socket;
-    packet_sequence = 0;
-    accepted_at_seconds = 0;
-    last_receive_seconds = 0;
-
-    buffered_length = 0;
-    buffer_ptr = nullptr;
-    buffer_capacity = 0;
-    memset(inline_buffer, 0, lfrp_elem_buffer_size);
-
-    // 除了析构，只有Tun会clear_buffer，没必要清除时间
-    //created_at_seconds = get_current_milliseconds();
-
-#ifdef lfrp_use_aes
-    encrypted_buffer_ptr = nullptr;
-    encrypted_buffer_capacity = 0;
-    encrypted_buffered_length = 0;
-    memset(inline_encrypted_buffer, 0, lfrp_elem_buffer_size);
-#endif
-}
-
-void lfrp_socket::clear_buffer()
-{
-    if (buffer_ptr)
-    {
-        delete[] buffer_ptr;
-        buffer_ptr = nullptr;
-        buffer_capacity = 0;
-    }
-
-#ifdef lfrp_use_aes
-    if (encrypted_buffer_ptr)
-    {
-        delete[] encrypted_buffer_ptr;
-        encrypted_buffer_ptr = nullptr;
-        encrypted_buffer_capacity = 0;
-    }
-    encrypted_buffered_length = 0;
-    memset(inline_encrypted_buffer, 0, lfrp_elem_buffer_size);
-#endif
-
-    event_flags = 0;
-    type_code = packet_type_unknown;
-    buffered_length = 0;
-    packet_length = 0;
-    //service_number = -1;
-    socket_id = invalid_socket;
-    packet_sequence = 0;
-    memset(inline_buffer, 0, lfrp_elem_buffer_size);
-
-    created_at_seconds = 0;
-
-    for (int i = 0; i < send_queue.size(); i++)
-    {
-        send_buffer& buf = send_queue[i];
-        if (buf.buffer_ptr)
-        {
-            delete[] buf.buffer_ptr;
-        }
-    }
-    send_queue.clear();
-}
-
-int parse_packet_header(lfrp_socket* socket_state)
-{
-    if (socket_state->type_code == packet_type_unknown)
-    {
-        if (socket_state->buffered_length >= lfrp_pack_size_header)
-        {
-            int* stream_buffer = (int*)get_socket_buffer(socket_state);
-            if (stream_buffer[0] == lfrp_magic_number)
-            {
-                socket_state->type_code = stream_buffer[1];
-                socket_state->packet_length = stream_buffer[2];
-            }
-            else
-            {
-                // 公网上会有网络扫描，类似Cookie: mstshash = Administr
-                return -110;
-            }
-        }
-    }
-
-    if (socket_state->type_code == packet_type_auth_server || socket_state->type_code == packet_type_auth_visitor)
-    {
-        if (socket_state->buffered_length >= lfrp_pack_size_auth)
-        {
-            int* stream_buffer = (int*)get_socket_buffer(socket_state);
-            socket_state->service_number = stream_buffer[3];
-        }
-    }
-    else if (socket_state->type_code >= packet_type_data_begin && socket_state->type_code <= packet_type_data_end)
-    {
-        if (socket_state->buffered_length >= lfrp_pack_size_data)
-        {
-            int* stream_buffer = (int*)get_socket_buffer(socket_state);
-            socket_state->socket_id = stream_buffer[3];
-            socket_state->packet_sequence = stream_buffer[4];
-        }
-    }
-    else if (socket_state->type_code >= packet_type_tunnel_begin && socket_state->type_code <= packet_type_tunnel_end)
-    {
-        if (socket_state->buffered_length >= lfrp_pack_size_header)
-        {
-            // nothing added for Tun pack
-        }
-    }
-    else if (socket_state->type_code == packet_type_heartbeat)
-    {
-        if (socket_state->buffered_length >= lfrp_pack_size_header)
-        {
-            // nothing added for Tun pack
-        }
-    }
-
-    return 0;
-}
-
-int parse_packet_header(char* buffer_ptr, int buffered_length, int& type_code, int& packet_length)
-{
-    if (buffered_length >= lfrp_pack_size_header)
-    {
-        int* stream_buffer = (int*)buffer_ptr;
-        if (stream_buffer[0] == lfrp_magic_number)
-        {
-            type_code = stream_buffer[1];
-            packet_length = stream_buffer[2];
-        }
-        else
-        {
-            // 公网上会有网络扫描，类似Cookie: mstshash = Administr
-            return -110;
-        }
-    }
-
-    return 0;
-}
-
-char* get_socket_buffer(lfrp_socket* socket_state)
-{
-    if (socket_state->buffered_length > lfrp_elem_buffer_size)
-    {
-        return socket_state->buffer_ptr;
-    }
-    else
-    {
-        return socket_state->inline_buffer;
-    }
-}
-
-char* get_socket_encrypted_buffer(lfrp_socket* socket_state)
-{
-    if (socket_state->encrypted_buffered_length > lfrp_elem_buffer_size)
-    {
-        return socket_state->encrypted_buffer_ptr;
-    }
-    else
-    {
-        return socket_state->inline_encrypted_buffer;
-    }
-}
-
 bool add_data_to_socket_buffer(char inline_buffer[], char*& buffer_ptr, int& buffered_length, int& buffer_capacity, char* data_ptr, int result)
 {
     // 拷贝数据
@@ -269,6 +82,86 @@ bool remove_data_from_socket_buffer(char inline_buffer[], char*& buffer_ptr, int
     packet_length = 0;
 
     return true;
+}
+} // namespace
+
+int parse_packet_header(lfrp_socket* socket_state)
+{
+    if (socket_state->type_code == packet_type_unknown)
+    {
+        if (socket_state->buffered_length >= lfrp_pack_size_header)
+        {
+            int* stream_buffer = (int*)get_socket_buffer(socket_state);
+            if (stream_buffer[0] == lfrp_magic_number)
+            {
+                socket_state->type_code = stream_buffer[1];
+                socket_state->packet_length = stream_buffer[2];
+            }
+            else
+            {
+                // 公网上会有网络扫描，类似Cookie: mstshash = Administr
+                return -110;
+            }
+        }
+    }
+
+    if (socket_state->type_code == packet_type_auth_server || socket_state->type_code == packet_type_auth_visitor)
+    {
+        if (socket_state->buffered_length >= lfrp_pack_size_auth)
+        {
+            int* stream_buffer = (int*)get_socket_buffer(socket_state);
+            socket_state->service_number = stream_buffer[3];
+        }
+    }
+    else if (socket_state->type_code >= packet_type_data_begin && socket_state->type_code <= packet_type_data_end)
+    {
+        if (socket_state->buffered_length >= lfrp_pack_size_data)
+        {
+            int* stream_buffer = (int*)get_socket_buffer(socket_state);
+            socket_state->socket_id = stream_buffer[3];
+            socket_state->packet_sequence = stream_buffer[4];
+        }
+    }
+    else if (socket_state->type_code >= packet_type_tunnel_begin && socket_state->type_code <= packet_type_tunnel_end)
+    {
+        if (socket_state->buffered_length >= lfrp_pack_size_header)
+        {
+            // nothing added for Tun pack
+        }
+    }
+    else if (socket_state->type_code == packet_type_heartbeat)
+    {
+        if (socket_state->buffered_length >= lfrp_pack_size_header)
+        {
+            // nothing added for Tun pack
+        }
+    }
+
+    return 0;
+}
+
+char* get_socket_buffer(lfrp_socket* socket_state)
+{
+    if (socket_state->buffered_length > lfrp_elem_buffer_size)
+    {
+        return socket_state->buffer_ptr;
+    }
+    else
+    {
+        return socket_state->inline_buffer;
+    }
+}
+
+char* get_socket_encrypted_buffer(lfrp_socket* socket_state)
+{
+    if (socket_state->encrypted_buffered_length > lfrp_elem_buffer_size)
+    {
+        return socket_state->encrypted_buffer_ptr;
+    }
+    else
+    {
+        return socket_state->inline_encrypted_buffer;
+    }
 }
 
 int add_aes_recv_data(lfrp_socket* socket_state, char* inline_buffer, int result)
@@ -615,136 +508,6 @@ void drop_one_packet(lfrp_socket* socket_state)
     }
 }
 
-void make_heartbeat_packet(packet_buffer& buf)
-{
-    buf.buffer_ptr = new char[lfrp_pack_size_header];
-    buf.byte_length = lfrp_pack_size_header;
-    int* data_ptr = (int*)buf.buffer_ptr;
-    data_ptr[0] = lfrp_magic_number;
-    data_ptr[1] = packet_type_heartbeat;
-    data_ptr[2] = buf.byte_length;
-}
-
-void make_data_end_packet(packet_buffer& buf,int socket_id, int sequence)
-{
-    buf.buffer_ptr = new char[lfrp_pack_size_data];
-    buf.byte_length = lfrp_pack_size_data;
-    int* data_ptr = (int*)buf.buffer_ptr;
-    data_ptr[0] = lfrp_magic_number;
-    data_ptr[1] = packet_type_data_end;
-    data_ptr[2] = buf.byte_length;
-    data_ptr[3] = socket_id; // socket_state->socket_id;
-    data_ptr[4] = sequence; // socket_state->packet_sequence;
-}
-
-void make_tunnel_end_packet(packet_buffer& buf)
-{
-    buf.buffer_ptr = new char[lfrp_pack_size_header];
-    buf.byte_length = lfrp_pack_size_header;
-    int* data_ptr = (int*)buf.buffer_ptr;
-    data_ptr[0] = lfrp_magic_number;
-    data_ptr[1] = packet_type_tunnel_end;
-    data_ptr[2] = buf.byte_length;
-}
-
-void encrypt_buffer(packet_buffer& buf)
-{
-    if (buf.byte_length <= 0)
-        return;
-
-    int encrypted_length = 0;
-    aes_cipher cipher;
-    char* encrypted_buffer_ptr = (char*)cipher.encrypt(buf.buffer_ptr, buf.byte_length, encrypted_length, true);
-    delete[] buf.buffer_ptr;
-    buf.buffer_ptr = encrypted_buffer_ptr;
-    buf.byte_length = encrypted_length;
-}
-
-sequence_map map_seq;
-int get_next_sequence(sequence_kind type_code, int socket_id)
-{
-    // 无效连接或者刚开始连接Seq都为0
-    if (socket_id == invalid_socket)
-    {
-        return 0;
-    }
-
-    int result_sequence = 0;
-    sequence_map::iterator iter = map_seq.find(socket_id);
-    if (iter == map_seq.end())
-    {
-        int sequence_start = 0;
-        if (type_code == seq_client)
-        {
-            sequence_start = lfrp_seq_client_beg;
-        }
-        else
-        {
-            sequence_start = lfrp_seq_server_beg;
-        }
-        result_sequence = sequence_start;
-        map_seq.insert(std::make_pair(socket_id, sequence_start+1));
-    }
-    else
-    {
-        result_sequence = iter->second;
-        iter->second++;
-    }
-    return result_sequence;
-}
-
-void remove_sequence_key(int socket_id)
-{
-    sequence_map::iterator iter = map_seq.find(socket_id);
-    if (iter != map_seq.end())
-    {
-        map_seq.erase(iter);
-    }
-}
-
-void get_info_from_buffer(packet_buffer& buf, int& type_code, int& byte_length, int& socket_id, int& sequence)
-{
-    type_code = packet_type_unknown;
-    socket_id = invalid_socket;
-    byte_length = 0;
-    sequence = 0;
-    if (buf.byte_length > lfrp_pack_size_header)
-    {
-        int* data_ptr = (int*)buf.buffer_ptr;
-        type_code = data_ptr[1];
-        byte_length = data_ptr[2];
-        if (type_code == packet_type_auth_server || type_code == packet_type_auth_visitor)
-        {
-            if (byte_length >= lfrp_pack_size_auth)
-            {
-                int service_number = data_ptr[3];
-            }
-        }
-        else if (type_code >= packet_type_data_begin && type_code <= packet_type_data_end)
-        {
-            if (byte_length >= lfrp_pack_size_data)
-            {
-                socket_id = data_ptr[3];
-                sequence = data_ptr[4];
-            }
-        }
-        else if (type_code >= packet_type_tunnel_begin && type_code <= packet_type_tunnel_end)
-        {
-            if (byte_length >= lfrp_pack_size_header)
-            {
-                // nothing to get
-            }
-        }
-        else if (type_code == packet_type_heartbeat)
-        {
-            if (byte_length >= lfrp_pack_size_header)
-            {
-                // nothing to get
-            }
-        }
-    }
-}
-
 int get_last_packet_length_info(lfrp_socket* socket_state, int& buffered_length, int& packet_length)
 {
     char* buffer_ptr = get_socket_buffer(socket_state);
@@ -766,233 +529,4 @@ int get_last_packet_length_info(lfrp_socket* socket_state, int& buffered_length,
         }
     }
     return 0;
-}
-
-int pre_connect_socket(socket_handle& connecting_socket, const char* ip_address, int port)
-{
-    //创建套接字
-    connecting_socket = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (connecting_socket == invalid_socket)
-    {
-        return -2;
-    }
-
-    if (set_socket_timeout(connecting_socket, SO_SNDTIMEO) == socket_error)
-    {
-        lfrp_print_error("%s %s,%d: connect socket %s:%d setopt SendTimeout %d error\n", get_current_time_string(), __FUNCTION__, __LINE__, ip_address, port, socket_timeout_seconds);
-    }
-    if (set_socket_timeout(connecting_socket, SO_RCVTIMEO) == socket_error)
-    {
-        lfrp_print_error("%s %s,%d: connect socket %s:%d setopt RecvTimeout %d error\n", get_current_time_string(), __FUNCTION__, __LINE__, ip_address, port, socket_timeout_seconds);
-    }
-
-    // 设置TCP的NoDelay，避免小包延迟
-    int enable = 1;
-    if (setsockopt(connecting_socket, IPPROTO_TCP, TCP_NODELAY, (char*)&enable, sizeof(enable)) == socket_error)
-    {
-        lfrp_print_error("%s %s,%d: connect socket %s:%d setopt TCP_NODELAY error\n", get_current_time_string(), __FUNCTION__, __LINE__, ip_address, port);
-    }
-
-    return 0;
-}
-int process_connect_socket(socket_handle& connecting_socket, const char* ip_address, int port)
-{
-    sockaddr_in addr_srv;
-    addr_srv.sin_addr.s_addr = inet_addr(ip_address);
-    addr_srv.sin_family = AF_INET;
-    addr_srv.sin_port = htons(port);
-
-    /* 非阻塞式连接 */
-    int operation_result = set_socket_blocking(connecting_socket, false);
-    if (operation_result != socket_no_error)
-    {
-        lfrp_print_error("%s %s,%d: connect socket %s:%d ioctlsocket error %d\n", get_current_time_string(), __FUNCTION__, __LINE__, ip_address, port, operation_result);
-    }
-
-    int conn_ret = connect(connecting_socket, (sockaddr*)&addr_srv, sizeof(sockaddr));
-    return conn_ret;
-}
-
-int listen_socket(socket_handle& listening_socket, const char* ip_address, int port)
-{
-    struct sockaddr_in client_service;
-    listening_socket = invalid_socket;
-    int result = 0;
-
-    client_service.sin_family = AF_INET;
-    //client_service.sin_addr.s_addr = inet_addr(ip_address);
-    client_service.sin_addr.s_addr = htonl(INADDR_ANY);  // 通道服务不限制
-    client_service.sin_port = htons(port);
-    if (invalid_socket ==
-        (listening_socket = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP))
-        )
-    {
-        lfrp_print_socket_error("socket()");
-        return -1;
-    }
-
-    // 端口释放后立即就可以被再次使用。
-    int opt = 1;
-    setsockopt(listening_socket, SOL_SOCKET, SO_REUSEADDR, (char*)&opt, sizeof(opt));
-
-    set_listener_nonblocking(listening_socket);
-    if (socket_error == bind(listening_socket,
-        (sockaddr*)&client_service,
-        sizeof(client_service)
-    ))
-    {
-        lfrp_print_socket_error("bind()");
-        close_native_socket(listening_socket);
-        return -1;
-    }
-    if (socket_error == listen(listening_socket, lfrp_default_backlog))
-    {
-        lfrp_print_socket_error("listen()");
-        close_native_socket(listening_socket);
-        return -1;
-    }
-    printf("%s [Server]监听 %s:%d\n", get_current_time_string(), ip_address, port);
-
-    return 0;
-}
-
-void delete_buffer_items(send_buffers& buffers, int index)
-{
-    send_buffers tmp_buf;
-    for (size_t i = index; i < buffers.size(); i++)
-    {
-        tmp_buf.push_back(buffers[i]);
-    }
-    buffers = tmp_buf;
-}
-
-// 此函数务必单线程使用，里面使用了静态变量
-const char* get_current_time_string()
-{
-    // 获取当前系统时间
-    time_t current_time = time(nullptr);
-
-    // 将时间转换为本地时间
-    tm* local_time = localtime(&current_time);
-
-    // 使用 std::strftime 函数将时间格式化为字符串
-    static char time_string[100];
-    strftime(time_string, sizeof(time_string), "%Y-%m-%d %H:%M:%S", local_time);
-
-    return time_string;
-}
-
-FILE* log_file = nullptr;
-std::mutex mtx_log_file;
-void init_log(const char* file)
-{
-    log_file = fopen(file, "wa+");
-}
-
-void print_to_file(const char* format, ...)
-{
-    if (log_file)
-    {
-#define lfrp_log_buffer_size 10 * 1024
-        char ay[lfrp_log_buffer_size] = { 0 };
-        va_list va;
-        va_start(va, format);
-        vsnprintf(ay, lfrp_log_buffer_size, format, va);
-        //vsprintf(ay, format, va);
-        //vsprintf(format, va);
-        va_end(va);
-        int byte_length = strlen(ay);
-        std::unique_lock<std::mutex> lock(mtx_log_file);
-        fwrite(ay, sizeof(char), byte_length, log_file);
-        fflush(log_file);
-    }
-}
-
-static std::string record_section;
-static std::string record_file_prefix;
-void init_section(const char* section)
-{
-    if (section)
-    {
-        record_section = section;
-    }
-}
-
-//
-void record_socket_data(record_type type_code, int socket_number, char* data_ptr, int byte_length)
-{
-#ifndef lfrp_record_socket_data
-    return;
-#endif
-
-    std::string record_file_name = "./" + record_section;
-    //record_file_name += type_code == 0 ? "_recv_" : "_send_";
-    switch (type_code)
-    {
-    case record_type_tun_recv:
-        record_file_name += "_tun_recv_";
-        break;
-    case record_type_tun_send:
-        record_file_name += "_tun_send_";
-        break;
-    case record_type_bus_recv:
-        record_file_name += "_bus_recv_";
-        break;
-    case record_type_bus_send:
-        record_file_name += "_bus_send_";
-        break;
-    case record_type_stun_recv:
-        record_file_name += "_server_tunnel_recv_";
-        break;
-    case record_type_stun_send:
-        record_file_name += "_server_tunnel_send_";
-        break;
-    case record_type_ctun_recv:
-        record_file_name += "_client_tunnel_recv_";
-        break;
-    case record_type_ctun_send:
-        record_file_name += "_client_tunnel_send_";
-        break;
-    case record_type_unknown:
-        return;
-        break;
-    default:
-        break;
-    }
-
-    char buffer[256] = { 0 };
-    sprintf(buffer, "%d", socket_number);
-    record_file_name += buffer;
-    FILE* log_file = fopen(record_file_name.c_str(), "a+");
-    fwrite(data_ptr, sizeof(char), byte_length, log_file);
-    fflush(log_file);
-    fclose(log_file);
-}
-
-std::vector<std::string> split_string(const std::string& str, char delim)
-{
-    std::size_t previous = 0;
-    std::size_t current = str.find(delim);
-    std::vector<std::string> elems;
-    while (current != std::string::npos) {
-        if (current > previous) {
-            elems.push_back(str.substr(previous, current - previous));
-        }
-        previous = current + 1;
-        current = str.find(delim, previous);
-    }
-    if (previous != str.size()) {
-        elems.push_back(str.substr(previous));
-    }
-    return elems;
-}
-
-std::vector<int> strings_to_integers(std::vector<std::string>& strings)
-{
-    std::vector<int> integers;
-    for (int i = 0; i < strings.size(); i++)
-    {
-        integers.push_back(atoi(strings[i].c_str()));
-    }
-    return integers;
 }

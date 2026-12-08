@@ -1,8 +1,14 @@
 #include "server_config.h"
-#include "global.h"
-#include "aes.h"
+#include "core/logging.h"
+#include "io/packet_stream.h"
+#include "io/sequence_state.h"
+#include "core/crypto/aes.h"
 #include "io/select/select_loop.h"
 #include <algorithm>
+#include <cstdlib>
+#include <cstring>
+#include <thread>
+
 
 namespace
 {
@@ -363,13 +369,7 @@ int process_write(lfrp_socket* tunnel_socket, socket_map& map_svr, fd_set& write
 void send_tun_login(lfrp_socket* tunnel_socket)
 {
     send_buffer buf;
-    buf.buffer_ptr = new char[lfrp_pack_size_auth];
-    buf.byte_length = lfrp_pack_size_auth;
-    int* data_ptr = (int*)buf.buffer_ptr;
-    data_ptr[0] = lfrp_magic_number;
-    data_ptr[1] = packet_type_auth_server;
-    data_ptr[2] = lfrp_pack_size_auth;
-    data_ptr[3] = active_config.service_number;
+    make_auth_packet(buf, packet_type_auth_server, active_config.service_number);
     tunnel_socket->send_queue.push_back(buf);
     tunnel_socket->event_flags = lfrp_op_write;
 }
