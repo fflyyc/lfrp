@@ -38,19 +38,21 @@ lfrp_client -th 203.0.113.10 -tp 12300 -sp 12345 -k "your-shared-key"
 
 ### Select
 
-![lfrp select 架构](lfrp_select.png)
+![lfrp select 架构](docs/images/lfrp_select.png)
 
 ### Epoll
 
-![lfrp epoll 架构](lfrp_epoll.png)
+![lfrp epoll 架构](docs/images/lfrp_epoll.png)
 
 ## 本地编译与运行
 
 构建生成 `lfrp_client`、`lfrp_tunnel`、`lfrp_server`、`echo_server` 和 `echo_client` 五个程序。进行本地回显测试时，用默认参数启动前四个程序，最后启动 `echo_client`。
 
+本地回显测试中，Debug 和 Release 都使用 `12345` 作为客户端监听端口、`6868` 作为隧道端口、`10001` 作为回显服务端口。
+
 ### Windows
 
-用 Visual Studio 打开 [lfrp.sln](lfrp.sln)，构建 x64 Debug 配置。可执行文件生成在 `x64/Debug/`，Windows 使用 select。也可以在对应程序的目录下打开单独的解决方案进行调试。如果使用较早版本的 Visual Studio，在项目属性中选用已安装的平台工具集，例如 Visual Studio 2019 的 v142。
+用 Visual Studio 打开 [projects/windows/lfrp.sln](projects/windows/lfrp.sln)，构建 x64 Debug 配置。可执行文件生成在 `build/windows/x64/Debug/bin/`，Windows 使用 select。也可以在对应程序的目录下打开单独的解决方案进行调试。如果使用较早版本的 Visual Studio，在项目属性中选用已安装的平台工具集，例如 Visual Studio 2019 的 v142。
 
 ### Linux 和 WSL
 
@@ -58,13 +60,15 @@ lfrp_client -th 203.0.113.10 -tp 12300 -sp 12345 -k "your-shared-key"
 
 | I/O 模型 | 构建命令 | 可执行文件目录 |
 | --- | --- | --- |
-| epoll | `make` 或 `make io=epoll` | `bin/` |
-| select | `make io=select` | `build/linux/select/bin/` |
+| epoll | `make -C projects/linux` | `build/linux/epoll/bin/` |
+| select | `make -C projects/linux io=select` | `build/linux/select/bin/` |
 
 两种模式各自将目标文件存放在 `build/linux/<mode>/obj/`，可以在同一个工作区构建。
 
 ### 源码目录
 
+- `projects/` 存放 Windows 解决方案和 [Linux Makefile](projects/linux/Makefile)。
+- `docs/images/` 存放架构图。
 - `src/apps/` 包含各个程序的入口和按 I/O 模型拆分的实现。
 - `src/platform/` 提供 Windows 和 Linux 的原生 socket 操作。
 - `src/io/` 管理连接、报文流和事件循环。
@@ -77,16 +81,16 @@ lfrp_client -th 203.0.113.10 -tp 12300 -sp 12345 -k "your-shared-key"
 Linux 或 WSL 可在同一个工作区编译并测试两种 I/O 模型。
 
 ```sh
-make io=select all check
-make io=epoll all check
-python3 tests/loopback.py --select build/linux/select/bin --epoll bin --extended --restart
+make -C projects/linux io=select all check
+make -C projects/linux io=epoll all check
+python3 tests/loopback.py --select build/linux/select/bin --epoll build/linux/epoll/bin --extended --restart
 ```
 
 Windows 可用 PowerShell 调用本机的 Visual Studio C++ 工具链运行单测，并复用 x64 Debug 构建的 EXE 运行回环测试。
 
 ```powershell
 .\tests\run_unit_tests.ps1
-python tests/loopback.py --select x64/Debug --extended --restart
+python tests/loopback.py --select build/windows/x64/Debug/bin --extended --restart
 ```
 
 `--extended` 对每种代理组合验证 1 字节至 128 KiB 的二进制回显、同一连接上的多次传输、分段发送和上游断开后的恢复。对于使用同一 I/O 模型的组合，还会向隧道端口发送扫描文本和认证前的业务包，验证隧道关闭异常连接，同时已有和新建业务连接仍可回显。`--restart` 验证同模式组合中的多连接和服务端重启。使用 `--baseline-select` 或 `--baseline-epoll` 可验证与旧版二进制的互通。
@@ -95,4 +99,4 @@ python tests/loopback.py --select x64/Debug --extended --restart
 
 隧道报文默认使用 AES。需要在本机查看明文报文时，在 [packet.cpp](src/core/protocol/packet.cpp) 将 `encrypt_tunnel_packets` 改为 `false`，重新编译 `lfrp_client`、`lfrp_tunnel` 和 `lfrp_server`。三个进程须使用相同设置。调试结束后恢复为 `true` 并重新编译。
 
-明文构建可用 `make check test_args=--plaintext` 或 `.\tests\run_unit_tests.ps1 -Plaintext` 运行单测。在回环测试命令中加 `--plaintext` 可使用明文报文样本。
+明文构建可用 `make -C projects/linux check test_args=--plaintext` 或 `.\tests\run_unit_tests.ps1 -Plaintext` 运行单测。在回环测试命令中加 `--plaintext` 可使用明文报文样本。

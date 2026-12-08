@@ -65,9 +65,5 @@ unsigned int get_current_seconds()
 
 int default_business_port()
 {
-#ifdef _DEBUG
     return 10001;
-#else
-    return 3389;
-#endif
 }

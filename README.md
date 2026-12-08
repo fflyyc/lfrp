@@ -38,19 +38,21 @@ Connect to `192.168.68.100:12345` to use the upstream service through the proxy.
 
 ### Select
 
-![lfrp select architecture](lfrp_select.png)
+![lfrp select architecture](docs/images/lfrp_select.png)
 
 ### Epoll
 
-![lfrp epoll architecture](lfrp_epoll.png)
+![lfrp epoll architecture](docs/images/lfrp_epoll.png)
 
 ## Build and run locally
 
 The build produces five programs: `lfrp_client`, `lfrp_tunnel`, `lfrp_server`, `echo_server`, and `echo_client`. For a local echo test, start the first four using their default arguments, then start `echo_client`.
 
+The local echo test uses `12345` for the client listener, `6868` for the tunnel, and `10001` for the echo server in both Debug and Release.
+
 ### Windows
 
-Open [lfrp.sln](lfrp.sln) in Visual Studio and build the x64 Debug configuration. The executables are in `x64/Debug/`. Windows uses select. You can also open a program's solution in its own directory to debug it individually. If you use an older Visual Studio release, select an installed platform toolset in the project properties, such as v142 for Visual Studio 2019.
+Open [projects/windows/lfrp.sln](projects/windows/lfrp.sln) in Visual Studio and build the x64 Debug configuration. The executables are in `build/windows/x64/Debug/bin/`. Windows uses select. You can also open a program's solution in its own directory to debug it individually. If you use an older Visual Studio release, select an installed platform toolset in the project properties, such as v142 for Visual Studio 2019.
 
 ### Linux and WSL
 
@@ -58,13 +60,15 @@ Use a compiler with C++17 support. Run the build from the repository root.
 
 | I/O model | Build command | Executables |
 | --- | --- | --- |
-| epoll | `make` or `make io=epoll` | `bin/` |
-| select | `make io=select` | `build/linux/select/bin/` |
+| epoll | `make -C projects/linux` | `build/linux/epoll/bin/` |
+| select | `make -C projects/linux io=select` | `build/linux/select/bin/` |
 
 Each mode stores object files under `build/linux/<mode>/obj/`, so both builds can coexist in the same checkout.
 
 ### Source layout
 
+- `projects/` holds the Windows solutions and the [Linux Makefile](projects/linux/Makefile).
+- `docs/images/` holds the architecture diagrams.
 - `src/apps/` contains an entry point for each program and separate implementations by I/O model.
 - `src/platform/` contains native socket operations for Windows and Linux.
 - `src/io/` manages connections, packet streams, and event loops.
@@ -77,16 +81,16 @@ The unit tests cover reference packets and AES ciphertext, packet headers and pa
 On Linux or WSL, build and test both I/O models from the same checkout.
 
 ```sh
-make io=select all check
-make io=epoll all check
-python3 tests/loopback.py --select build/linux/select/bin --epoll bin --extended --restart
+make -C projects/linux io=select all check
+make -C projects/linux io=epoll all check
+python3 tests/loopback.py --select build/linux/select/bin --epoll build/linux/epoll/bin --extended --restart
 ```
 
 On Windows, run the unit tests with the local Visual Studio C++ toolchain and reuse the executables from the x64 Debug build for loopback testing.
 
 ```powershell
 .\tests\run_unit_tests.ps1
-python tests/loopback.py --select x64/Debug --extended --restart
+python tests/loopback.py --select build/windows/x64/Debug/bin --extended --restart
 ```
 
 `--extended` checks binary echo from 1 byte to 128 KiB, repeated transfers on one connection, fragmented sends, and recovery after an upstream disconnect on every proxy combination. For combinations using one I/O model throughout, it also sends scanner text and application data before authentication. The tunnel must close those connections while existing and new valid connections continue to echo. `--restart` checks overlapping connections and server restart on combinations using one I/O model throughout. Use `--baseline-select` or `--baseline-epoll` to test interoperability with older binaries.
@@ -95,4 +99,4 @@ python tests/loopback.py --select x64/Debug --extended --restart
 
 Tunnel packets use AES by default. To inspect plaintext packets locally, set `encrypt_tunnel_packets` to `false` in [packet.cpp](src/core/protocol/packet.cpp) and rebuild `lfrp_client`, `lfrp_tunnel`, and `lfrp_server`. All three processes must use the same setting. Restore `true` and rebuild when debugging is complete.
 
-Run plaintext unit tests with `make check test_args=--plaintext` or `.\tests\run_unit_tests.ps1 -Plaintext`. Add `--plaintext` to the loopback command to use plaintext packet fixtures.
+Run plaintext unit tests with `make -C projects/linux check test_args=--plaintext` or `.\tests\run_unit_tests.ps1 -Plaintext`. Add `--plaintext` to the loopback command to use plaintext packet fixtures.

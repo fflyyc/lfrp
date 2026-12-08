@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <ClCompile Include="$(LfrpSourceRoot)core\crypto\aes.cpp" />
+    <ClCompile Include="$(LfrpSourceRoot)core\logging.cpp" />
+    <ClCompile Include="$(LfrpSourceRoot)core\packet_buffer.cpp" />
+    <ClCompile Include="$(LfrpSourceRoot)core\protocol\packet.cpp" />
+    <ClCompile Include="$(LfrpSourceRoot)io\packet_stream.cpp" />
+    <ClCompile Include="$(LfrpSourceRoot)io\select\select_loop.cpp" />
+    <ClCompile Include="$(LfrpSourceRoot)io\sequence_state.cpp" />
+    <ClCompile Include="$(LfrpSourceRoot)io\socket_connect.cpp" />
+    <ClCompile Include="$(LfrpSourceRoot)io\socket_state.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="$(LfrpSourceRoot)core\crypto\aes.h" />
+    <ClInclude Include="$(LfrpSourceRoot)core\logging.h" />
+    <ClInclude Include="$(LfrpSourceRoot)core\packet_buffer.h" />
+    <ClInclude Include="$(LfrpSourceRoot)core\protocol\packet.h" />
+    <ClInclude Include="$(LfrpSourceRoot)io\packet_stream.h" />
+    <ClInclude Include="$(LfrpSourceRoot)io\select\select_loop.h" />
+    <ClInclude Include="$(LfrpSourceRoot)io\sequence_state.h" />
+    <ClInclude Include="$(LfrpSourceRoot)io\socket_connect.h" />
+    <ClInclude Include="$(LfrpSourceRoot)io\socket_state.h" />
+  </ItemGroup>
+</Project>

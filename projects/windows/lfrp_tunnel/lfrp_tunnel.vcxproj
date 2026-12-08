@@ -132,13 +132,13 @@
       <StackReserveSize>10485760</StackReserveSize>
     </Link>
   </ItemDefinitionGroup>
+  <Import Project="..\platform.props" />
   <ItemGroup>
-    <ClCompile Include="..\src\apps\lfrp_tunnel\main.cpp" />
-    <ClCompile Include="..\src\apps\lfrp_tunnel\tunnel_select.cpp" />
-    <ClCompile Include="..\src\apps\lfrp_tunnel\tunnel_connections.cpp" />
+    <ClCompile Include="$(LfrpSourceRoot)apps\lfrp_tunnel\main.cpp" />
+    <ClCompile Include="$(LfrpSourceRoot)apps\lfrp_tunnel\tunnel_select.cpp" />
+    <ClCompile Include="$(LfrpSourceRoot)apps\lfrp_tunnel\tunnel_connections.cpp" />
   </ItemGroup>
-  <Import Project="..\src\platform\windows\platform.props" />
-  <Import Project="..\src\proxy_sources.props" />
+  <Import Project="..\proxy_sources.props" />
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>

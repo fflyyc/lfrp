@@ -3,20 +3,22 @@
 io ?= epoll
 CFLAGS ?= -g -m64 -std=c++17 -O2 -march=native
 LDLIBS ?= -lpthread
-CPPFLAGS += -Isrc -Isrc/platform/linux
+repo_root := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/../..)
+build_dir := $(repo_root)/build/linux/$(io)
+obj_dir := $(build_dir)/obj
+target_dir ?= $(build_dir)/bin
 
-obj_dir := build/linux/$(io)/obj
+CPPFLAGS += -I$(repo_root)/src -I$(repo_root)/src/platform/linux
+
 platform_src := src/platform/linux/socket_ops.cpp
 packet_src := src/core/crypto/aes.cpp src/core/protocol/packet.cpp src/core/packet_buffer.cpp
 core_src := $(packet_src) src/core/logging.cpp src/io/socket_state.cpp \
 	src/io/packet_stream.cpp src/io/sequence_state.cpp src/io/socket_connect.cpp
 
 ifeq ($(io),epoll)
-target_dir ?= bin
 io_src := src/io/epoll/epoll_loop.cpp
 echo_src := $(core_src) $(io_src)
 else ifeq ($(io),select)
-target_dir ?= build/linux/select/bin
 platform_src += src/io/select/select_linux.cpp
 io_src := src/io/select/select_loop.cpp
 else
@@ -51,8 +53,8 @@ stream_test_sources := tests/packet_stream_tests.cpp $(packet_src) src/core/logg
 	src/io/packet_stream.cpp src/io/socket_state.cpp src/io/sequence_state.cpp src/platform/linux/socket_ops.cpp
 stream_test_objects := $(patsubst %.cpp,$(obj_dir)/%.o,$(stream_test_sources))
 all_objects += $(packet_test_objects) $(stream_test_objects)
-packet_test := build/linux/$(io)/tests/packet_golden
-stream_test := build/linux/$(io)/tests/packet_stream_tests
+packet_test := $(build_dir)/tests/packet_golden
+stream_test := $(build_dir)/tests/packet_stream_tests
 
 check: check_packets check_stream
 
@@ -70,7 +72,7 @@ $(stream_test): $(stream_test_objects)
 	@mkdir -p $(@D)
 	$(CXX) $(LDFLAGS) $^ $(LDLIBS) -o $@
 
-$(obj_dir)/%.o: %.cpp
+$(obj_dir)/%.o: $(repo_root)/%.cpp
 	@mkdir -p $(@D)
 	$(CXX) $(CPPFLAGS) $(CFLAGS) -MMD -MP -c $< -o $@
 

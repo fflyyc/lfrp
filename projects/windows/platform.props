@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <LfrpRepositoryRoot>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '..', '..'))</LfrpRepositoryRoot>
+    <LfrpSourceRoot>$(LfrpRepositoryRoot)src\</LfrpSourceRoot>
+    <LfrpWindowsBuildDir>$(LfrpRepositoryRoot)build\windows\$(Platform)\$(Configuration)\</LfrpWindowsBuildDir>
+    <OutDir>$(LfrpWindowsBuildDir)bin\</OutDir>
+    <IntDir>$(LfrpWindowsBuildDir)obj\$(MSBuildProjectName)\</IntDir>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <AdditionalIncludeDirectories>$(LfrpSourceRoot)platform\windows;$(LfrpSourceRoot);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalOptions>/source-charset:utf-8 %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="$(LfrpSourceRoot)platform\windows\socket_ops.cpp" />
+    <ClCompile Include="$(LfrpSourceRoot)io\select\select_windows.cpp" />
+  </ItemGroup>
+</Project>
