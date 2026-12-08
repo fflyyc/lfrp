@@ -1,0 +1,193 @@
+"""Exercise already built lfrp binaries over the local TCP loopback."""
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+from dataclasses import dataclass
+from itertools import product
+import os
+from pathlib import Path
+import re
+import socket
+from socketserver import BaseRequestHandler, ThreadingTCPServer
+import subprocess
+import tempfile
+from threading import Thread
+import time
+
+
+@dataclass(frozen=True)
+class Build:
+    directory: Path
+    mode: str
+
+    def executable(self, role):
+        suffix = '.exe' if os.name == 'nt' else ''
+        return self.directory / (role + suffix)
+
+    def routes(self):
+        return ['-snr' if self.mode == 'epoll' else '-sn', '1']
+
+
+def reserve_ports():
+    with ExitStack() as stack:
+        listeners = [stack.enter_context(socket.socket()) for _ in range(3)]
+        for listener in listeners:
+            listener.bind(('127.0.0.1', 0))
+        return [str(listener.getsockname()[1]) for listener in listeners]
+
+
+def exchange(endpoint, payload, timeout=3):
+    with socket.create_connection(endpoint, timeout=timeout) as connection:
+        connection.sendall(payload)
+        reply = bytearray()
+        while len(reply) < len(payload):
+            chunk = connection.recv(len(payload) - len(reply))
+            if not chunk:
+                raise ConnectionError('peer closed during echo')
+            reply.extend(chunk)
+        if reply != payload:
+            raise AssertionError(f'echo differs from the {len(payload)} sent bytes')
+
+
+def wait_for_echo(endpoint, processes):
+    deadline = time.monotonic() + 20
+    while True:
+        try:
+            exchange(endpoint, b'lfrp loopback\0\x80\xff', timeout=1)
+            return
+        except OSError:
+            if time.monotonic() >= deadline or any(process.poll() is not None for process in processes):
+                raise
+            time.sleep(0.25)
+
+
+def verify_echo_client(build, workdir):
+    if build.mode == 'epoll':
+        log = (workdir / 'echo_client.txt').read_text(errors='replace')
+        counters = re.search(r'with (\d+) correct in (\d+) test count', log)
+        if not counters or counters[1] != counters[2] or int(counters[2]) == 0:
+            raise AssertionError(f'epoll echo_client counts: {counters and counters.groups()}')
+        return f'{counters[1]}/{counters[2]}'
+    output = (workdir / 'echo_client.out').read_bytes()
+    sent = re.findall(rb'^send:(.*)$', output, re.M)
+    received = re.findall(rb'^rcv:(.*)$', output, re.M)
+    if len(sent) != 10 or len(received) != 10:
+        raise AssertionError(f'select echo_client sent {len(sent)}, received {len(received)}')
+    matched = sum(a == b for a, b in zip(sent, received))
+    if os.name == 'nt' and matched != 10:
+        raise AssertionError(f'Windows echo_client matched {matched}/10')
+    return f'{matched}/10'
+
+
+class EchoHandler(BaseRequestHandler):
+    def handle(self):
+        while chunk := self.request.recv(4096):
+            self.request.sendall(chunk)
+
+
+def run_case(label, client, tunnel, server, echo, builtin=False, exercise_lifecycle=False):
+    echo_port, tunnel_port, proxy_port = reserve_ports()
+    key = 'lfrp-local-test!'
+    host = '127.0.0.1'
+    server_args = ['-th', host, '-tp', tunnel_port, '-sh', host, '-sp', echo_port,
+                   '-k', key, *server.routes()]
+    setup = [
+        (tunnel, 'lfrp_tunnel', ['-p', tunnel_port, '-k', key]),
+        (server, 'lfrp_server', server_args),
+        (client, 'lfrp_client', ['-th', host, '-tp', tunnel_port, '-sp', proxy_port,
+                                 '-k', key, *client.routes()]),
+    ]
+    endpoint = (host, int(proxy_port))
+    with tempfile.TemporaryDirectory(prefix='lfrp-loopback-') as temporary, ExitStack() as stack:
+        workdir = Path(temporary)
+        processes = []
+
+        def start(build, role, options):
+            output = stack.enter_context((workdir / (role + '.out')).open('wb'))
+            running = subprocess.Popen([str(build.executable(role)), *options], cwd=workdir,
+                                       stdout=output, stderr=subprocess.STDOUT,
+                                       creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+            processes.append((role, running))
+            return running
+
+        try:
+            if exercise_lifecycle:
+                upstream = stack.enter_context(ThreadingTCPServer((host, int(echo_port)), EchoHandler))
+                upstream.daemon_threads = True
+                Thread(target=upstream.serve_forever, daemon=True).start()
+                stack.callback(upstream.shutdown)
+            else:
+                start(echo, 'echo_server', ['-p', echo_port])
+                time.sleep(0.15)
+            for build, role, options in setup:
+                start(build, role, options)
+                time.sleep(0.15)
+            wait_for_echo(endpoint, [process for _, process in processes])
+            exchange(endpoint, b'fresh connection after close\0\xfe')
+
+            if exercise_lifecycle:
+                with ThreadPoolExecutor(max_workers=4) as pool:
+                    tasks = [pool.submit(exchange, endpoint, bytes(range(offset, offset + 128)))
+                             for offset in range(4)]
+                    for task in tasks:
+                        task.result()
+                _, previous = processes.pop(1)
+                previous.kill()
+                previous.wait(timeout=5)
+                start(server, 'lfrp_server', server_args)
+                wait_for_echo(endpoint, [process for _, process in processes])
+
+            details = ''
+            if builtin:
+                result = start(echo, 'echo_client', ['-h', host, '-p', proxy_port]).wait(timeout=45)
+                if result != 0:
+                    raise AssertionError(f'echo_client exit status {result}')
+                details = f', echo_client {verify_echo_client(echo, workdir)}'
+            print(f'PASS {label}{details}', flush=True)
+        except Exception:
+            for role, process in processes:
+                output = (workdir / (role + '.out')).read_bytes()[-600:]
+                print(f'{label} {role}: status={process.poll()}, tail={output!r}', flush=True)
+            raise
+        finally:
+            for _, process in reversed(processes):
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=5)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--select', type=Path, required=True, help='select executable directory')
+    parser.add_argument('--epoll', type=Path, help='epoll executable directory')
+    parser.add_argument('--baseline-select', type=Path, help='baseline select executable directory')
+    parser.add_argument('--baseline-epoll', type=Path, help='baseline epoll executable directory')
+    parser.add_argument('--restart', action='store_true', help='restart the server on same-mode routes')
+    args = parser.parse_args()
+    selected = Build(args.select.resolve(), 'select')
+    builds = [selected]
+    if args.epoll:
+        builds.append(Build(args.epoll.resolve(), 'epoll'))
+    for client, tunnel, server in product(builds, repeat=3):
+        label = '/'.join(build.mode for build in (client, tunnel, server))
+        same = client == tunnel == server
+        run_case(label, client, tunnel, server, client if same else selected, builtin=same)
+        if same and args.restart:
+            run_case(f'{label} concurrent connections and restart', client, tunnel, server, client,
+                     exercise_lifecycle=True)
+
+    baselines = {'select': args.baseline_select, 'epoll': args.baseline_epoll}
+    for current in builds:
+        baseline = baselines[current.mode]
+        if baseline:
+            older = Build(baseline.resolve(), current.mode)
+            for roles in product((older, current), repeat=3):
+                if roles[0] == roles[1] == roles[2]:
+                    continue
+                label = '/'.join('old' if build == older else 'new' for build in roles)
+                run_case(f'{current.mode} {label}', *roles, selected)
+
+
+if __name__ == '__main__':
+    main()
