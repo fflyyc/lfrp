@@ -175,8 +175,6 @@ unsigned char aes_inverse_s_box[256] =
     0x17,0x2b,0x04,0x7e,0xba,0x77,0xd6,0x26,0xe1,0x69,0x14,0x63,0x55,0x21,0x0c,0x7d  /*f*/
 };
 
-// Global key storage.
-char aes_cipher::key_storage[128];
 // S-box substitution table.
 unsigned char aes_cipher::s_box[256];
 // Inverse S-box substitution table.
@@ -196,11 +194,15 @@ aes_cipher::~aes_cipher()
 
 void aes_cipher::initialize_global_key(const char* key)
 {
-    memset(key_storage, 0, 128);
-    strncpy(key_storage, key, 128);
+    // AES-128 reads exactly 16 bytes during key expansion. Copy at most that
+    // many bytes from the CLI string and zero-fill the rest for short keys.
+    // The program initializes this shared schedule before starting any workers.
+    char key_bytes[16]{};
+    for (int index = 0; index < 16 && key[index] != '\0'; ++index)
+        key_bytes[index] = key[index];
     memcpy(s_box, aes_s_box, 256);
     memcpy(inverse_s_box, aes_inverse_s_box, 256);
-    key_expansion(key);
+    key_expansion(key_bytes);
 }
 
 void aes_cipher::apply_xor(unsigned char* in, int len)

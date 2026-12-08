@@ -46,6 +46,11 @@ bool is_retryable_send_error(int error_code)
     return error_code == EAGAIN || error_code == EWOULDBLOCK || error_code == EINTR;
 }
 
+bool is_connect_pending_error(int error_code)
+{
+    return error_code == EINPROGRESS || error_code == EINTR;
+}
+
 void lfrp_sleep(unsigned int duration)
 {
     sleep(duration);

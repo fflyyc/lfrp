@@ -27,15 +27,19 @@ int curr_size = 0; // Number of active descriptors.
 
 typedef struct echo_socket_entry_tag
 {
+    // Each echo connection keeps its own pending reply between the read and the
+    // write dispatch, which can run on different iterations of the event loop.
     socket_handle sock;
     socket_event_mask event_flags;
-    char name[100];
     char inline_buffer[lfrp_buffer_size];
     int  buffer_length;
+    int send_offset;
 } echo_socket_entry;
 
 int main_select(int port)
 {
+    // This program speaks plain TCP and can serve as the upstream for lfrp_server.
+    // Its event loop shows how a read on an accepted socket becomes a queued reply.
     struct sockaddr_in client_service;
     socket_handle listening_socket = invalid_socket;
     int result = 0;
@@ -70,11 +74,10 @@ int main_select(int port)
     {
         lfrp_print_socket_error("listen()");
         close_native_socket(listening_socket);
+        return 1;
     }
     printf("[Server]监听 %s:%d\n", lfrp_ip, port);    // Track all sockets, including the listener used by accept.
-    echo_socket_entry sock_list[10];
-    echo_socket_entry client_socket_value[10];  // Clients connected to the echo service.
-    // Place the listener first in sock_list.
+    echo_socket_entry sock_list[lfrp_max_io_pend]{};
     curr_size = 0;    // Start with no connected clients before entering the loop.
     while (true)
     {
@@ -93,19 +96,31 @@ int main_select(int port)
                 {
                     FD_SET(sock_list[i].sock, &write_fd_set);
                 }
-                // Watch all client sockets for read readiness.
-                FD_SET(sock_list[i].sock, &read_fd_set);
+                else
+                {
+                    // Drain the current reply before a new read can overwrite its buffer.
+                    FD_SET(sock_list[i].sock, &read_fd_set);
+                }
                 max_socket = std::max<socket_handle>(max_socket, sock_list[i].sock);
             }
             // Wait for socket readiness. This call can block.
             result = wait_select(max_socket, &read_fd_set, &write_fd_set, NULL, NULL);
+            if (result <= 0)
+                continue;
             if (FD_ISSET(listening_socket, &read_fd_set))
             {
                 socket_handle new_client_socket = accept(listening_socket, NULL, NULL);
-                sock_list[curr_size].sock = new_client_socket;
-                sock_list[curr_size++].event_flags = lfrp_op_read;
-                printf("[Server]accept sockeID:%d\n", new_client_socket);
-                break;
+                if (new_client_socket != invalid_socket)
+                {
+                    if (curr_size == lfrp_max_io_pend || !select_supports_socket(new_client_socket))
+                        close_native_socket(new_client_socket);
+                    else
+                    {
+                        sock_list[curr_size].sock = new_client_socket;
+                        sock_list[curr_size++].event_flags = lfrp_op_read;
+                        printf("[Server] accepted socket %llu\n", static_cast<unsigned long long>(new_client_socket));
+                    }
+                }
             }
             // Check which sockets are ready for reading or writing.
             if (should_process_select_set(read_fd_set))
@@ -119,17 +134,16 @@ int main_select(int port)
                         if (result == socket_error || result == 0)
                         {
                             close_native_socket(sock_list[i].sock);
-                            // Remove the socket from sock_list.
-                            for (int j = i; j < curr_size - 1; j++)
-                            {
-                                sock_list[i].sock = sock_list[i + 1].sock;
-                            }
-                            curr_size--;
+                            // Move the complete slot so the replacement keeps its own pending reply.
+                            sock_list[i] = sock_list[curr_size - 1];
+                            --curr_size;
+                            --i;
                         }
                         else
                         {
                             sock_list[i].inline_buffer[result] = '\0';
                             sock_list[i].buffer_length = result;
+                            sock_list[i].send_offset = 0;
                             sock_list[i].event_flags = lfrp_op_write;
                             printf("[Server]接收到:%s\n", sock_list[i].inline_buffer);
                         }
@@ -144,22 +158,22 @@ int main_select(int port)
                     {
                         if (sock_list[i].event_flags == lfrp_op_write)
                         {
-                            // Send the response.
-                            result = send(sock_list[i].sock, sock_list[i].inline_buffer, sock_list[i].buffer_length, lfrp_send_flags);
-                            // A send may write fewer bytes than buffer_length.
-                            if (result == socket_error)
+                            // Keep the unsent suffix for the next write-ready event.
+                            echo_socket_entry& entry = sock_list[i];
+                            result = send(entry.sock, entry.inline_buffer + entry.send_offset,
+                                          entry.buffer_length - entry.send_offset, lfrp_send_flags);
+                            if (result <= 0)
                             {
-                                close_native_socket(sock_list[i].sock);
-                                // Remove the socket from sock_list.
-                                for (int j = i; j < curr_size - 1; j++)
-                                {
-                                    sock_list[i].sock = sock_list[i + 1].sock;
-                                }
-                                curr_size--;
+                                close_native_socket(entry.sock);
+                                sock_list[i] = sock_list[curr_size - 1];
+                                --curr_size;
+                                --i;
                             }
                             else
                             {
-                                sock_list[i].event_flags = lfrp_op_read;
+                                entry.send_offset += result;
+                                if (entry.send_offset == entry.buffer_length)
+                                    entry.event_flags = lfrp_op_read;
                                 printf("[Server]已发送:%d\n", result);
                             }
                         }

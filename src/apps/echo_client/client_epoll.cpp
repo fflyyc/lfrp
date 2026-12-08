@@ -113,6 +113,8 @@ int echo_client_close(int index, int sock)
 
 int echo_client_read(int index, int sock, char* buffer_ptr, int count)
 {
+    // Compare the returned bytes with the payload saved for this socket. This
+    // smoke test counts a partial read as a failure; loopback.py tests stream assembly.
     socket_data_map::iterator iter = socket_data_maps[index].find(sock);
     if (iter != socket_data_maps[index].end())
     {
@@ -199,6 +201,8 @@ int echo_client_write(int index, int sock)
 
 void echo_connect_worker(int index, const char* ip_addr, int port)
 {
+    // Generate test connections separately from the readiness loop so connect
+    // setup can overlap with reads and writes for connections already in flight.
     for (size_t i = 0; i < lfrp_test_loop_count; i++)
     {
         if (epoll_stop_requested())

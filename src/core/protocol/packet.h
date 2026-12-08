@@ -4,6 +4,9 @@
 
 #include <memory>
 
+// Every frame starts with three 32-bit fields: magic, type, and plaintext length.
+// Role registration adds a service number. Data frames add a connection ID and sequence number.
+// The current codec writes these fields in native byte order; the golden tests record the x86 layout.
 constexpr auto lfrp_magic_number = 0xFEEFFEEF;
 constexpr int lfrp_pack_size_header = 12;
 constexpr int lfrp_pack_size_auth = 16;

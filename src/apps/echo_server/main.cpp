@@ -15,6 +15,5 @@ int main(int argc, char** argv)
         }
     }
 
-    run_echo_server(port);
-    return 0;
+    return run_echo_server(port);
 }

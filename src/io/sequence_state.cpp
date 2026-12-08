@@ -5,6 +5,8 @@
 
 
 static sequence_map map_seq;
+// The select loop owns this map. The two endpoints start in different ranges so
+// a packet trace can identify the direction of a logical connection's traffic.
 int get_next_sequence(sequence_kind type_code, int socket_id)
 {
     // Invalid and newly established connections have sequence number zero.
@@ -39,6 +41,8 @@ int get_next_sequence(sequence_kind type_code, int socket_id)
 
 void remove_sequence_key(int socket_id)
 {
+    // Select can use the native descriptor as its connection ID. Clear the counter
+    // on close so a descriptor reused by the OS starts a fresh sequence.
     sequence_map::iterator iter = map_seq.find(socket_id);
     if (iter != map_seq.end())
     {

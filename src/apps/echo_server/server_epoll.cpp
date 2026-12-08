@@ -18,7 +18,8 @@ socket_data_map* socket_data_maps = nullptr;
 
 int echo_server_read(int index, int sock, char* buffer_ptr, int count)
 {
-    // An accepted socket can read and write immediately. Routing through socket_data_maps can simulate asynchronous work.
+    // The echo service queues the bytes received on this socket for its write
+    // callback. The same worker processes both directions, preserving reply order.
     packet_buffer buf;
     buf.buffer_ptr = new char[count];
     memcpy(buf.buffer_ptr, buffer_ptr, count);

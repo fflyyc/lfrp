@@ -8,6 +8,8 @@
 constexpr socket_event_mask lfrp_op_read = 0x10;
 constexpr socket_event_mask lfrp_op_write = 0x20;
 
+// The backend manages the socket handle and its event registrations. This object
+// owns the receive allocations and queued sends that belong to that connection.
 class lfrp_socket
 {
 public:
@@ -27,7 +29,7 @@ public:
 
     int packet_sequence;               // Sequence number for this socket ID.
 
-    // Receive state.
+    // The decoded head frame is cached here until the application consumes it.
     int type_code;                  // Type of the received packet.
     int packet_length;               // Packet length, including the 12-byte base header.
     // Receive buffers.
@@ -37,13 +39,15 @@ public:
     int buffer_capacity;              // Allocated size of the heap buffer.
 
     // Pending sends.
-    send_buffers send_queue;      // lfrp_tunnel queues AES ciphertext to avoid redundant decryption and encryption. Other programs queue raw data.
+    // Tunnel links queue encoded frames. Business sockets queue bytes for a plain TCP peer.
+    send_buffers send_queue;
 
     unsigned int accepted_at_seconds;    // Time the connection was accepted.
     unsigned int last_receive_seconds;  // Time of the last data or heartbeat to detect stale connections.
 
     uint64_t created_at_seconds;
 
+    // Wire bytes are kept separately so a read may end in the middle of a frame.
     char inline_wire_buffer[lfrp_elem_buffer_size];
     char* wire_buffer_ptr;           // Raw tunnel bytes received over TCP.
     int wire_buffered_length;

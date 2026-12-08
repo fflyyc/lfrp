@@ -5,7 +5,8 @@ constexpr int lfrp_default_backlog = 10240;
 
 int pre_connect_socket(socket_handle& connecting_socket, const char* ip_address, int port)
 {
-    // Create the socket.
+    // Create and configure the socket before connect can make it ready. The epoll
+    // callers use this step to publish their connection state before watching it.
     connecting_socket = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (connecting_socket == invalid_socket)
     {
@@ -32,31 +33,32 @@ int pre_connect_socket(socket_handle& connecting_socket, const char* ip_address,
 }
 int process_connect_socket(socket_handle& connecting_socket, const char* ip_address, int port)
 {
-    sockaddr_in addr_srv;
+    sockaddr_in addr_srv{};
     addr_srv.sin_addr.s_addr = inet_addr(ip_address);
     addr_srv.sin_family = AF_INET;
     addr_srv.sin_port = htons(port);
 
-    /* Use a nonblocking connection. */
-    int operation_result = set_socket_blocking(connecting_socket, false);
-    if (operation_result != socket_no_error)
-    {
-        lfrp_print_error("%s %s,%d: connect socket %s:%d ioctlsocket error %d\n", get_current_time_string(), __FUNCTION__, __LINE__, ip_address, port, operation_result);
-    }
-
-    int conn_ret = connect(connecting_socket, (sockaddr*)&addr_srv, sizeof(sockaddr));
-    return conn_ret;
+    // Leave the result and native error available to the caller immediately.
+    // The select backend waits for completion in its caller. Epoll registers for readiness.
+    const int result = set_socket_blocking(connecting_socket, false);
+    if (result != socket_no_error)
+        return result;
+    return connect(connecting_socket, reinterpret_cast<sockaddr*>(&addr_srv), sizeof(addr_srv));
 }
 
 int listen_socket(socket_handle& listening_socket, const char* ip_address, int port)
 {
-    struct sockaddr_in client_service;
+    sockaddr_in client_service{};
     listening_socket = invalid_socket;
-    int result = 0;
 
     client_service.sin_family = AF_INET;
-    //client_service.sin_addr.s_addr = inet_addr(ip_address);
-    client_service.sin_addr.s_addr = htonl(INADDR_ANY);  // Allow the tunnel service to bind to any local address.
+    // The bind address determines which interfaces accept connections. Loopback
+    // stays local, while 0.0.0.0 explicitly selects all IPv4 interfaces.
+    if (inet_pton(AF_INET, ip_address, &client_service.sin_addr) != 1)
+    {
+        lfrp_print_error("Invalid IPv4 listen address: %s\n", ip_address);
+        return -1;
+    }
     client_service.sin_port = htons(port);
     if (invalid_socket ==
         (listening_socket = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP))
@@ -78,12 +80,14 @@ int listen_socket(socket_handle& listening_socket, const char* ip_address, int p
     {
         lfrp_print_socket_error("bind()");
         close_native_socket(listening_socket);
+        listening_socket = invalid_socket;
         return -1;
     }
     if (socket_error == listen(listening_socket, lfrp_default_backlog))
     {
         lfrp_print_socket_error("listen()");
         close_native_socket(listening_socket);
+        listening_socket = invalid_socket;
         return -1;
     }
     printf("%s [Server]监听 %s:%d\n", get_current_time_string(), ip_address, port);

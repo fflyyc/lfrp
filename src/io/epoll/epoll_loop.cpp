@@ -282,6 +282,8 @@ void epoll_read_et_pipe(int index, int socket_fd, fn_read cb_read, fn_close cb_c
 
 void epoll_read_et(int index, int socket_fd, fn_read cb_read, fn_close cb_close)
 {
+    // Edge-triggered readiness can cover many reads. Drain the socket until the
+    // kernel reports that it would block or the connection closes.
     lfrp_print_info("%s %s,%d: epoll_read_et thread %d begin\n", get_current_time_string(), __FUNCTION__, __LINE__, index);
     char buf[lfrp_recv_buffer_size];
     while (1)
@@ -323,6 +325,8 @@ void epoll_read_et(int index, int socket_fd, fn_read cb_read, fn_close cb_close)
 // Edge-triggered event loop.
 void epoll_run_et(int epoll_fd, epoll_event* events, int event_count, socket_handle& listen_fd, fn_epoll_read cb_read, fn_epoll_write cb_write, fn_epoll_close cb_close)
 {
+    // The polling thread accepts connections and turns readiness into notifications.
+    // The worker selected for each socket reads and updates its protocol state.
     lfrp_print_info("%s %s,%d: epoll_run_et has trigger %d events\n", get_current_time_string(), __FUNCTION__, __LINE__, event_count);
     for (int i = 0; i < event_count; i++)
     {
@@ -831,6 +835,8 @@ int main_epoll(int epoll_fd, socket_handle& listening_socket)
 
 bool flush_epoll_send_queue(lfrp_socket& socket_state, int header_size, record_type trace_type)
 {
+    // Tunnel writes start at byte zero. Upstream and visitor writes skip the LFRP
+    // header. Track partial progress relative to that starting point in either case.
     send_buffers& queue = socket_state.send_queue;
     int finished = 0;
     for (send_buffer& buffer : queue)
@@ -1098,8 +1104,8 @@ int fire_connect_event(int service_num)
 
 int add_delayed_reconnect(int service_num)
 {
-    unsigned int now_seconds = get_current_seconds();
     std::unique_lock<std::mutex> lock(mtx_re_connect);
+    const unsigned int now_seconds = get_current_seconds();
     std::map<int, unsigned int>::iterator iter = map_service_num_to_time.find(service_num);
     if (iter != map_service_num_to_time.end())
     {
@@ -1114,32 +1120,27 @@ int add_delayed_reconnect(int service_num)
 
 int fire_delayed_reconnect()
 {
-    unsigned int now_seconds = get_current_seconds();
-    // Find reconnect requests that have been waiting for at least five seconds.
-    std::unique_lock<std::mutex> lock(mtx_re_connect);
-    std::map<int, unsigned int> map_tmp = map_service_num_to_time;
-    for (std::map<int, unsigned int>::iterator iter = map_service_num_to_time.begin(); iter != map_service_num_to_time.end(); iter++)
+    std::vector<int> ready_services;
+
     {
-        if (now_seconds - iter->second >= 5)
+        // Keep young requests queued across timer ticks. Extract ready requests
+        // under the lock, then notify the connection worker after releasing it.
+        std::lock_guard<std::mutex> lock(mtx_re_connect);
+        const unsigned int now_seconds = get_current_seconds();
+        for (auto iter = map_service_num_to_time.begin(); iter != map_service_num_to_time.end();)
         {
-            map_tmp.insert(std::make_pair(iter->first, iter->second));
+            if (now_seconds - iter->second < 5)
+            {
+                ++iter;
+                continue;
+            }
+            ready_services.push_back(iter->first);
+            iter = map_service_num_to_time.erase(iter);
         }
     }
 
-    for (std::map<int, unsigned int>::iterator iter = map_tmp.begin(); iter != map_tmp.end(); iter++)
-    {
-        std::map<int, unsigned int>::iterator iter_tmp = map_service_num_to_time.find(iter->first);
-        if (iter_tmp != map_service_num_to_time.end())
-        {
-            map_service_num_to_time.erase(iter_tmp);
-        }
-    }
-    lock.unlock();
-
-    for (std::map<int, unsigned int>::iterator iter = map_tmp.begin(); iter != map_tmp.end(); iter++)
-    {
-        fire_connect_event(iter->first);
-    }
+    for (int service_num : ready_services)
+        fire_connect_event(service_num);
 
     return 0;
 }
@@ -1225,6 +1226,8 @@ void init_timer(int epoll_fd)
 
 int common_timer()
 {
+    // Read timerfd to clear its readiness. Linux reports how many intervals passed
+    // since the last read, which can exceed one if the polling thread was busy.
     uint64_t exp = 0;
     int ret = read(timer_fd, &exp, sizeof(uint64_t));
     if (ret != sizeof(uint64_t))

@@ -3,14 +3,36 @@
 #include "io/packet_stream.h"
 #include "tunnel_connections.h"
 #include "io/epoll/epoll_loop.h"
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <thread>
 
 
 namespace
 {
 socket_pair_map* socket_pair_maps = nullptr;    // Each worker owns a map of service and visitor socket pairs.
+
+using registration_clock = std::chrono::steady_clock;
+constexpr auto registration_timeout = std::chrono::seconds(10);
+std::mutex registration_mutex;
+std::map<int, registration_clock::time_point> pending_registrations;
+
+int tunnel_post_accept(lfrp_socket* socket_state)
+{
+    // The poller sets a deadline before it registers the new socket with epoll.
+    // A monotonic clock keeps the deadline stable when the wall clock changes.
+    std::lock_guard<std::mutex> lock(registration_mutex);
+    pending_registrations.emplace(socket_state->sock, registration_clock::now() + registration_timeout);
+    return 0;
+}
+
+bool remove_pending_registration(int sock)
+{
+    std::lock_guard<std::mutex> lock(registration_mutex);
+    return pending_registrations.erase(sock) != 0;
+}
 
 // only_delete controls whether cleanup also closes the underlying sockets.
 void delete_socket_pair(socket_pair_map& map_socket_pair, int service_num, bool only_delete)
@@ -43,6 +65,8 @@ void delete_socket_pair(socket_pair_map& map_socket_pair, int service_num, bool 
 
 int process_first_read_packet(int index, int sock, lfrp_socket* socket_state)
 {
+    // Registration changes the worker's routing table. The server creates a pair
+    // for the service number, and a visitor can join once that server is present.
     if (socket_state->type_code == packet_type_auth_server)
     {
         lfrp_print_info("%s Tun %s,%d: process_first_read_packet SocketID %d ServiceNumber %d\n", get_current_time_string(), __FUNCTION__, __LINE__, sock, socket_state->service_number);
@@ -96,7 +120,8 @@ int process_first_read_packet(int index, int sock, lfrp_socket* socket_state)
     return 0;
 }
 
-// Process only the data already read.
+// The initial read may contain registration and data together. Process those
+// buffered bytes on the service worker before reading any new bytes from TCP.
 int tunnel_process_first_read(int index, int sock, lfrp_socket* socket_state)
 {
     if (socket_state == nullptr)
@@ -146,7 +171,8 @@ int tunnel_process_first_read(int index, int sock, lfrp_socket* socket_state)
 
 int tunnel_read(int index, int sock, char* buffer_ptr, int count)
 {
-    // Dispatch by endpoint role as in the read path.
+    // Before registration the descriptor chooses a worker. After registration
+    // the service number routes both halves of a pair to the same worker.
     int service_num = get_service_number(sock);
     int thread_index = service_num == -1 ? get_thread_index_by_num(sock) : get_thread_index_by_num(service_num);
     std::vector<int> deleted_pairs;
@@ -206,14 +232,20 @@ int tunnel_read(int index, int sock, char* buffer_ptr, int count)
         {
             lfrp_print_error("%s Tun %s,%d: new SocketID %d disconnect because read from Server err %d wsaerr %x\n", get_current_time_string(), __FUNCTION__, __LINE__, socket_state->sock, result, get_last_socket_error());
             // Close and remove the failed socket.
+            remove_pending_registration(sock);
             close_lfrp_socket(socket_state);
             delete socket_state;
         }
         else
         {
             // A complete packet has arrived.
-            if (socket_state->buffered_length >= socket_state->packet_length && socket_state->packet_length > 0 && socket_state->packet_length > 0)
+            if (socket_state->buffered_length >= socket_state->packet_length && socket_state->packet_length > 0)
             {
+                // Registration and timeout compete to remove the same pending entry.
+                // If the timer won, the original worker already has a close queued.
+                if (!remove_pending_registration(sock))
+                    return 0;
+
                 lfrp_print_info("%s Tun %s,%d: new socket recv pack size %d\n", get_current_time_string(), __FUNCTION__, __LINE__, result);
                 // Assign the new connection to the worker for its service number.
                 int thread_index = get_thread_index_by_num(socket_state->service_number);
@@ -309,6 +341,7 @@ int tunnel_close(int index, int sock)
     }
 
     lfrp_print_error("%s Tun %s,%d: can't find socketID %d", get_current_time_string(), __FUNCTION__, __LINE__, sock);
+    remove_pending_registration(sock);
     close_socket_instance(index, sock);
 
     return -1;
@@ -317,6 +350,22 @@ int tunnel_close(int index, int sock)
 int tunnel_timer()
 {
     common_timer();
+
+    const auto now = registration_clock::now();
+    std::lock_guard<std::mutex> lock(registration_mutex);
+    for (auto iter = pending_registrations.begin(); iter != pending_registrations.end();)
+    {
+        if (iter->second > now)
+        {
+            ++iter;
+            continue;
+        }
+        const int sock = iter->first;
+        iter = pending_registrations.erase(iter);
+        // Queue the close while registration is still excluded. The poller never
+        // touches the receive state or deletes a socket still in use by a worker.
+        fire_close_event(sock);
+    }
     return 0;
 }
 } // namespace
@@ -327,7 +376,7 @@ int run_tunnel(const tunnel_config& config)
     epoll_init();
     init_log("./lfrp_tunnel.txt");
     // Initialize the epoll worker threads.
-    set_bus_worker_callbacks(tunnel_read, tunnel_write, tunnel_close, tunnel_process_first_read, nullptr, tunnel_timer);
+    set_bus_worker_callbacks(tunnel_read, tunnel_write, tunnel_close, tunnel_process_first_read, tunnel_post_accept, tunnel_timer);
     init_worker_threads();
     socket_pair_maps = new socket_pair_map[thread_count];
 

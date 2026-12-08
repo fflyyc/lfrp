@@ -85,6 +85,14 @@ int main(int argc, char** argv)
     make_tunnel_end_packet(packet);
     if (!expect_packet(packet, "effeeffecf0700000c000000", "11d7b18415a8e87e9724b57a0944cd05", plaintext))
         return 1;
+
+    // The no-argument demo key is a 14-character string. The independent AES
+    // fixture uses that string followed by two zero bytes as its 128-bit key.
+    initialize_packet_encryption("asdf1234567890");
+    make_heartbeat_packet(packet);
+    if (!expect_packet(packet, "effeeffe030000000c000000", "bd7c89e5695f12c9f754c9e31d1130a0", plaintext))
+        return 1;
+
     std::cout << (plaintext ? "PASS baseline packet bytes in plaintext mode\n" :
                               "PASS baseline packet bytes and AES ciphertext\n");
     return 0;

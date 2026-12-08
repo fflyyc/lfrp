@@ -160,6 +160,23 @@ void tunnel_rejects_invalid_first_frame(bool)
                 tunnel_receive_stage::awaiting_auth) < 0 &&
                 receiver->buffered_length == 0 && receiver->service_number == -1,
             "authentication without a service number was not rejected");
+
+    receiver->clear_buffer();
+    // Only the header arrived. Its registration length is already invalid, so
+    // the receiver should fail before waiting for the advertised body.
+    const int oversized_length = 64;
+    std::memcpy(short_auth.data() + 2 * sizeof(int), &oversized_length, sizeof(oversized_length));
+    wire = wire_packet(short_auth);
+    require(add_tunnel_recv_data(receiver.get(), wire.data(), static_cast<int>(wire.size()),
+                tunnel_receive_stage::awaiting_auth) < 0 && receiver->buffered_length == 0,
+            "oversized registration header was not rejected immediately");
+
+    receiver->clear_buffer();
+    packet_buffer registration;
+    make_auth_packet(registration, packet_type_auth_server, -1);
+    wire = wire_packet(take_packet(registration));
+    require(add_tunnel_recv_data(receiver.get(), wire.data(), static_cast<int>(wire.size()),
+                tunnel_receive_stage::awaiting_auth) < 0, "reserved service number accepted");
 }
 
 void fragmented_and_coalesced(bool)

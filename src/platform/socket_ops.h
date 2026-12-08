@@ -11,6 +11,7 @@ int set_socket_blocking(socket_handle sock, bool blocking);
 int set_listener_nonblocking(socket_handle sock);
 int set_socket_timeout(socket_handle sock, int option);
 bool is_retryable_send_error(int error_code);
+bool is_connect_pending_error(int error_code);
 
 // The original retry delay uses milliseconds on Windows and seconds on Linux.
 void lfrp_sleep(unsigned int duration);

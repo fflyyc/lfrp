@@ -101,13 +101,11 @@ private:
     void inv_mix_columns(unsigned char state[][4]);
 
 private:
-    // The program uses one shared key schedule, so initialize it once.
-    static char key_storage[128];
     // S-box substitution table.
     static unsigned char s_box[256];
     // Inverse S-box substitution table.
     static unsigned char inverse_s_box[256];
-    // Expanded round keys.
+    // One expanded key schedule is shared for the lifetime of the process.
     static unsigned char round_keys[11][4][4];
 };
  

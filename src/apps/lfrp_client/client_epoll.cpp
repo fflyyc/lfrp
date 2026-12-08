@@ -105,6 +105,8 @@ int client_trans(int index, int sock, lfrp_socket* socket_state)
     }
     else
     { // Finish accepting the client connection.
+        // Register the local endpoint and enqueue DATA_BEGIN before the visitor's
+        // first read can enqueue payload. The server uses it to open the upstream socket.
         server_socket_maps[index].insert(std::make_pair(socket_state->socket_id, socket_state));
 
         int service_num = -1;
@@ -149,6 +151,8 @@ void close_service_connections(int index, int service_num, socket_map& connectio
 
 void handle_tunnel_packet(int index, lfrp_socket* tunnel_socket, socket_map& map_local_svr, int service_num)
 {
+    // A worker can own several service links. Tunnel teardown closes the visitor
+    // sockets for that service, while a data/end frame addresses one visitor ID.
     if (tunnel_socket->type_code == packet_type_data_end)
     { // Handle a client disconnect.
         socket_map::iterator iter = map_local_svr.find(tunnel_socket->socket_id);

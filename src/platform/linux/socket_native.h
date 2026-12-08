@@ -8,6 +8,7 @@
 
 using socket_handle = int;
 using socket_event_mask = unsigned int;
+using socket_option_length = socklen_t;
 
 constexpr socket_handle invalid_socket = -1;
 constexpr int socket_error = -1;

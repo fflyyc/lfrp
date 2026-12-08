@@ -8,7 +8,8 @@
 int main(int argc, char** argv)
 {
     tunnel_config config;
-    lfrp_print_error("%s Usage: 'lfrp_tunnel -p ListenPort -k AESKey', default is 'lfrp_tunnel -p %d -k %s'\n", get_current_time_string(), config.port, config.aes_key.c_str());
+    lfrp_print_error("%s Usage: lfrp_tunnel -h ListenAddress -p ListenPort -k AESKey (default listener %s:%d)\n",
+                     get_current_time_string(), config.tunnel_bind_host.c_str(), config.port);
     for (int i = 1; i < argc; i++)
     {
         if (strcmp(argv[i], "-h") == 0 && i + 1 < argc)

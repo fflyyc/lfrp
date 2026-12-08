@@ -31,6 +31,8 @@ void do_bus_socket_err(lfrp_socket* socket_state, lfrp_socket* tunnel_socket)
 
 void handle_tunnel_packet(lfrp_socket* tunnel_socket, socket_map& map_local_svr)
 {
+    // The tunnel carries frames for many local visitors. Use each frame's ID to
+    // select the accepted socket that should receive the payload or close notice.
     if (tunnel_socket->type_code == packet_type_data_end)
     { // Handle a client disconnect.
         socket_map::iterator iter = map_local_svr.find(tunnel_socket->socket_id);
@@ -129,6 +131,8 @@ int read_tunnel_socket(lfrp_socket* tunnel_socket, socket_map& map_local_svr)
 
 int read_business_sockets(lfrp_socket* tunnel_socket, socket_map& map_local_svr, fd_set& read_fd_set)
 {
+    // A visitor speaks plain TCP. Wrap each read with a connection ID and sequence
+    // before adding it to the shared tunnel's send queue.
     int status = 0;
     for (auto iter = map_local_svr.begin(); iter != map_local_svr.end();)
     {
@@ -229,6 +233,8 @@ void send_new_client_begin(lfrp_socket* socket_state, lfrp_socket* tunnel_socket
 
 int main_select(socket_handle& listening_socket)
 {
+    // One thread owns the listener, the tunnel, and every accepted socket.
+    // Rebuild the descriptor sets each time because select replaces them with ready subsets.
     int result = 0;
     lfrp_socket tunnel_endpoint;
     socket_map map_svr;    // Connections forwarded to the upstream service.

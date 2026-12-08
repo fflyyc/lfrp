@@ -145,12 +145,15 @@ def verify_tunnel_rejects_invalid_input(tunnel_endpoint, proxy_endpoint, plainte
     with ExitStack() as stack:
         active = stack.enter_context(socket.create_connection(proxy_endpoint, timeout=8))
         exchange_on_connection(active, b'active route before invalid tunnel input')
+        idle = stack.enter_context(socket.create_connection(tunnel_endpoint, timeout=20))
         pending = []
         for name, payload in samples:
             connection = stack.enter_context(socket.create_connection(tunnel_endpoint, timeout=8))
             connection.sendall(payload)
             pending.append((name, connection))
-        for name, connection in pending:
+        # A TCP peer may connect and send nothing. The registration deadline
+        # still applies, and the established tunnel must remain usable.
+        for name, connection in [*pending, ('idle before registration', idle)]:
             try:
                 if connection.recv(1):
                     raise AssertionError(f'{name}: tunnel returned unexpected data')
@@ -164,8 +167,17 @@ def verify_tunnel_rejects_invalid_input(tunnel_endpoint, proxy_endpoint, plainte
 
 
 def run_case(label, client, tunnel, server, echo, builtin=False, exercise_lifecycle=False,
-             extended=False, plaintext=False):
-    echo_port, tunnel_port, proxy_port = reserve_ports()
+             extended=False, plaintext=False, defaults=False):
+    if defaults:
+        echo_port, tunnel_port, proxy_port = '10001', '6868', '12345'
+        # The no-argument case uses fixed ports. Avoid accidentally talking to
+        # processes someone else is already running on the local machine.
+        with ExitStack() as ports:
+            for port in (echo_port, tunnel_port, proxy_port):
+                probe = ports.enter_context(socket.socket())
+                probe.bind(('127.0.0.1', int(port)))
+    else:
+        echo_port, tunnel_port, proxy_port = reserve_ports()
     key = 'lfrp-local-test!'
     host = '127.0.0.1'
     server_args = ['-th', host, '-tp', tunnel_port, '-sh', host, '-sp', echo_port,
@@ -183,6 +195,8 @@ def run_case(label, client, tunnel, server, echo, builtin=False, exercise_lifecy
 
         def start(build, role, options):
             output = stack.enter_context((workdir / (role + '.out')).open('wb'))
+            if defaults:
+                options = []
             running = subprocess.Popen([str(build.executable(role)), *options], cwd=workdir,
                                        stdout=output, stderr=subprocess.STDOUT,
                                        creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
@@ -208,7 +222,7 @@ def run_case(label, client, tunnel, server, echo, builtin=False, exercise_lifecy
                 verify_upstream_recovery(endpoint, upstream, [process for _, process in processes])
                 if client == tunnel == server:
                     verify_tunnel_rejects_invalid_input((host, int(tunnel_port)), endpoint, plaintext)
-                    print(f'PASS {tunnel.mode} invalid tunnel input and surviving routes', flush=True)
+                    print(f'PASS {tunnel.mode} invalid input, idle registration, and surviving routes', flush=True)
 
             if exercise_lifecycle:
                 with ExitStack() as connections:
@@ -264,11 +278,16 @@ def main():
     parser.add_argument('--restart', action='store_true', help='restart the server on same-mode routes')
     parser.add_argument('--extended', action='store_true', help='check binary transfers and upstream recovery on every route')
     parser.add_argument('--plaintext', action='store_true', help='use plaintext fixtures for a plaintext build')
+    parser.add_argument('--defaults', action='store_true', help='also run all five programs without arguments')
     args = parser.parse_args()
     selected = Build(args.select.resolve(), 'select')
     builds = [selected]
     if args.epoll:
         builds.append(Build(args.epoll.resolve(), 'epoll'))
+    if args.defaults:
+        for build in builds:
+            run_case(f'{build.mode} default arguments', build, build, build, build, builtin=True, defaults=True)
+
     for client, tunnel, server in product(builds, repeat=3):
         label = '/'.join(build.mode for build in (client, tunnel, server))
         same = client == tunnel == server

@@ -30,6 +30,8 @@ void do_bus_socket_err(lfrp_socket* socket_state, lfrp_socket* tunnel_socket)
 
 void handle_tunnel_packet(lfrp_socket* tunnel_socket, socket_map& map_business_svr)
 {
+    // Each DATA_BEGIN creates one upstream socket. This map keeps its remote ID
+    // stable even though the upstream socket has a different native handle.
     if (tunnel_socket->type_code == packet_type_data_begin)
     {
         lfrp_socket* socket_state = new lfrp_socket;
@@ -147,6 +149,8 @@ int read_tunnel_socket(lfrp_socket* tunnel_socket, socket_map& map_business_svr)
 
 int read_business_sockets(lfrp_socket* tunnel_socket, socket_map& map_business_svr, fd_set& read_fd_set)
 {
+    // Replies from the upstream service become tunnel frames with the same ID
+    // that accompanied the visitor's request.
     int status = 0;
     for (auto iter = map_business_svr.begin(); iter != map_business_svr.end();)
     {
@@ -238,6 +242,8 @@ void send_tun_login(lfrp_socket* tunnel_socket)
 
 int main_select()
 {
+    // The tunnel is shared by all upstream sockets. When it breaks, recreate the
+    // tunnel and discard the upstream state associated with the old connection.
     struct sockaddr_in client_service;
     int result = 0;
     lfrp_socket tunnel_endpoint;

@@ -89,6 +89,8 @@ void close_service_connections(int index, int service_num, worker_socket_map& co
 
 void handle_tunnel_packet(int index, lfrp_socket* tunnel_socket, worker_socket_map& map_business_svr, int service_num)
 {
+    // Use the service number and virtual connection ID together. One worker can
+    // own multiple services, each with an independent set of upstream sockets.
     if (tunnel_socket->type_code == packet_type_data_begin)
     {
         lfrp_socket* socket_state = new lfrp_socket;
@@ -193,6 +195,8 @@ void handle_tunnel_packet(int index, lfrp_socket* tunnel_socket, worker_socket_m
 
 void read_tunnel_socket(int index, lfrp_socket* tunnel_socket, int service_num, char* buffer_ptr, int count)
 {
+    // The stream decoder retains partial AES frames between callbacks. Dispatch
+    // complete frames in order so DATA_BEGIN can create state before DATA needs it.
     worker_socket_map& map_business_svr = server_socket_maps[index];
     int result = add_packet_recv_data(tunnel_socket, buffer_ptr, count);
     if (result <= 0)

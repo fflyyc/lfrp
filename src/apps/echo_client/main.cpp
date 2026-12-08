@@ -21,6 +21,5 @@ int main(int argc, char* argv[])
         }
     }
 
-    run_echo_client(ip, port);
-    return 0;
+    return run_echo_client(ip, port);
 }

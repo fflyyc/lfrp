@@ -45,7 +45,7 @@ $(eval $(call app,lfrp_server,server,$(core_src) $(platform_src) $(io_src)))
 $(eval $(call app,echo_client,client,$(platform_src) $(echo_src)))
 $(eval $(call app,echo_server,server,$(platform_src) $(echo_src)))
 
-.PHONY: all check check_packets check_stream clean
+.PHONY: all check check_packets check_stream check_select_sockets clean
 all: $(executables)
 
 packet_test_objects := $(patsubst %.cpp,$(obj_dir)/%.o,tests/packet_golden.cpp $(packet_src))
@@ -57,6 +57,22 @@ packet_test := $(build_dir)/tests/packet_golden
 stream_test := $(build_dir)/tests/packet_stream_tests
 
 check: check_packets check_stream
+
+ifeq ($(io),select)
+select_socket_test_objects := $(patsubst %.cpp,$(obj_dir)/%.o,tests/select_socket_tests.cpp \
+	src/core/logging.cpp src/io/socket_state.cpp src/io/sequence_state.cpp src/io/socket_connect.cpp \
+	$(platform_src) $(io_src))
+select_socket_test := $(build_dir)/tests/select_socket_tests
+all_objects += $(select_socket_test_objects)
+check: check_select_sockets
+
+check_select_sockets: $(select_socket_test)
+	$(select_socket_test)
+
+$(select_socket_test): $(select_socket_test_objects)
+	@mkdir -p $(@D)
+	$(CXX) $(LDFLAGS) $^ $(LDLIBS) -o $@
+endif
 
 check_packets: $(packet_test)
 	$(packet_test) $(test_args)
@@ -79,4 +95,4 @@ $(obj_dir)/%.o: $(repo_root)/%.cpp
 -include $(sort $(all_objects:.o=.d))
 
 clean:
-	$(RM) $(sort $(all_objects) $(all_objects:.o=.d)) $(executables) $(packet_test) $(stream_test)
+	$(RM) $(sort $(all_objects) $(all_objects:.o=.d)) $(executables) $(packet_test) $(stream_test) $(select_socket_test)

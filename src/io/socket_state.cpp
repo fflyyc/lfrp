@@ -10,6 +10,8 @@ lfrp_socket::lfrp_socket()
 
 lfrp_socket::~lfrp_socket()
 {
+    // Backend teardown handles the descriptor before deleting the state.
+    // Keeping handle cleanup there lets epoll unregister events and defer native close.
     clear_buffer();
 }
 
@@ -42,6 +44,8 @@ void lfrp_socket::init_member()
 
 void lfrp_socket::clear_buffer()
 {
+    // This can also run when an existing tunnel is reset. Discard partial reads and
+    // pending writes so bytes from an old connection never enter a replacement stream.
     if (buffer_ptr)
     {
         delete[] buffer_ptr;

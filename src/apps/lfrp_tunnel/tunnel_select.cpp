@@ -38,6 +38,8 @@ void delete_socket_pair_from_map(std::vector<int>& deleted_pairs, socket_pair_ma
 
 void read_active_pairs(socket_pair_map& map_socket_pair, fd_set& read_fd_set)
 {
+    // A pair represents two proxy links for one service. Forward frames between
+    // those links without tracking the individual TCP sessions inside the frames.
     int result = 0;
     std::vector<int> deleted_pairs;
     // Read from the paired sockets.
@@ -93,6 +95,8 @@ void read_active_pairs(socket_pair_map& map_socket_pair, fd_set& read_fd_set)
 
 void read_pending_connections(socket_pair_map& map_socket_pair, fd_set& read_fd_set)
 {
+    // An accepted TCP socket begins in the pending list. Only a complete role
+    // registration identifies its service number and lets the relay place it in a pair.
     socket_vector deleted_sockets;
     socket_vector removed_sockets;
     // Handle newly accepted connections.
@@ -226,6 +230,8 @@ bool flush_writable_endpoint(lfrp_socket* endpoint, fd_set& write_fd_set)
 
 void process_write(socket_pair_map& map_socket_pair, fd_set& write_fd_set)
 {
+    // Each direction has its own output queue. Use the write-ready set for the
+    // destination, which may have become writable after the source stopped sending.
     std::vector<int> deleted_pairs;
     for (auto& entry : map_socket_pair)
     {
@@ -274,8 +280,10 @@ void check_socket_timeout(socket_pair_map& map_socket_pair)
 
 int main_select(socket_handle& listening_socket)
 {
+    // Each readiness snapshot covers the listener, registered pairs, and pending
+    // sockets. Keeping them in one select call lets a single thread own the routing state.
     int result = 0;
-    unsigned int last_heartbeat_seconds = get_current_seconds();
+    unsigned int last_timeout_check_seconds = get_current_seconds();
     lfrp_socket listen_socket_handle;
     listen_socket_handle.sock = listening_socket;
     while (true)
@@ -284,6 +292,14 @@ int main_select(socket_handle& listening_socket)
         fd_set read_fd_set, write_fd_set;
         while (true)
         {
+            const unsigned int now = get_current_seconds();
+            if (now != last_timeout_check_seconds)
+            {
+                // Check stale pairs even during busy periods. An active service can
+                // keep select from timing out while a different service is idle.
+                check_socket_timeout(map_socket_pair);
+                last_timeout_check_seconds = now;
+            }
             FD_ZERO(&read_fd_set);
             FD_ZERO(&write_fd_set);
             FD_SET(listen_socket_handle.sock, &read_fd_set);
@@ -311,7 +327,7 @@ int main_select(socket_handle& listening_socket)
                 {
                     unsigned int timestamp = get_current_seconds();
                     if (timestamp - sockets[i]->accepted_at_seconds > 10)
-                    { // Close a connection that has sent no packet header within ten seconds.
+                    { // Give each accepted socket ten seconds to finish registering its role.
                         deleted_sockets.push_back(sockets[i]);
                         close_lfrp_socket(sockets[i]);
                     }
@@ -339,15 +355,13 @@ int main_select(socket_handle& listening_socket)
             timeval timeval_select = { 5, 0 };
             // Wait for socket readiness. This call can block.
             result = wait_select(max_socket, &read_fd_set, &write_fd_set, NULL, &timeval_select);
-            if (result == 0)
-            {
-                // Both proxies send heartbeats. Close a connection if it has sent no data for 30 seconds.
-                check_socket_timeout(map_socket_pair);
-            }
+            if (result <= 0)
+                continue;
 
             if (FD_ISSET(listening_socket, &read_fd_set))
             {
-                // The listener is ready, so accept returns immediately. Enforce the connection limit here.
+                // The listener is ready. Put the accepted socket in the pending list
+                // until its first complete registration supplies a service number.
                 socket_handle new_client_socket = accept(listening_socket, NULL, NULL);
                 if (new_client_socket != invalid_socket)
                 {

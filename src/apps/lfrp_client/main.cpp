@@ -8,10 +8,15 @@
 int main(int argc, char** argv)
 {
     client_config config;
-    lfrp_print_error("%s Usage: 'lfrp_client -th tunHost -tp tunPort -sp LocalServerPort -sn ServiceNumber -k AESKey', default is 'lfrp_client -th %s -tp %d -sp %d -sn %d -k %s'\n", get_current_time_string(), config.tunnel_host.c_str(), config.tunnel_port, config.server_port, config.service_number, config.aes_key.c_str());
+    lfrp_print_error("%s Usage: lfrp_client -h ListenAddress -th TunnelAddress -tp TunnelPort -sp ListenPort -sn ServiceNumber -k AESKey (default listener %s:%d)\n",
+                     get_current_time_string(), config.server_host.c_str(), config.server_port);
     for (int i = 1; i < argc; i++)
     {
-        if (strcmp(argv[i], "-th") == 0 && i + 1 < argc)
+        if (strcmp(argv[i], "-h") == 0 && i + 1 < argc)
+        {
+            config.server_host = argv[++i];
+        }
+        else if (strcmp(argv[i], "-th") == 0 && i + 1 < argc)
         {
             i++;
             config.tunnel_host = argv[i];

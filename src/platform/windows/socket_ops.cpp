@@ -48,6 +48,11 @@ bool is_retryable_send_error(int error_code)
     return error_code == WSAEWOULDBLOCK;
 }
 
+bool is_connect_pending_error(int error_code)
+{
+    return error_code == WSAEWOULDBLOCK;
+}
+
 void lfrp_sleep(unsigned int duration)
 {
     Sleep(duration);

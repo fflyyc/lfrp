@@ -3,6 +3,8 @@
 #include <cstdint>
 #include <vector>
 
+// These records are copied by value when queued. The pointer is a shallow copy,
+// so whichever queue receives the allocation is responsible for freeing it exactly once.
 struct packet_buffer
 {
     packet_buffer()
@@ -23,7 +25,7 @@ struct send_buffer : public packet_buffer
     {
     }
 
-    int send_offset;
+    int send_offset;  // Bytes of the chosen send range already written by epoll.
 };
 typedef std::vector<send_buffer> send_buffers;
 

@@ -10,3 +10,9 @@ bool should_process_select_set(const fd_set& fds)
 {
     return fds.fd_count > 0;
 }
+
+bool select_supports_socket(socket_handle sock)
+{
+    // Winsock stores socket handles in a list. A single valid handle always fits.
+    return sock != invalid_socket;
+}

@@ -9,6 +9,7 @@ constexpr int lfrp_buffer_size = 1024;
 
 enum class tunnel_receive_stage
 {
+    // The relay expects role and service registration before forwarding business frames.
     awaiting_auth,
     forwarding,
 };
@@ -16,7 +17,9 @@ enum class tunnel_receive_stage
 int parse_packet_header(lfrp_socket* socket_state);
 char* get_socket_buffer(lfrp_socket* socket_state);
 void queue_wire_packet(lfrp_socket& socket_state, send_buffer& packet);
-int lfrp_recv(lfrp_socket* socket_state, record_type type_code);                          // Receive stream data. A negative result means an error, zero means disconnect, and a positive result means success.
+// A positive result counts TCP bytes read and may leave the first frame incomplete.
+// Zero is end of stream. A negative result is a socket or protocol error.
+int lfrp_recv(lfrp_socket* socket_state, record_type type_code);
 int lfrp_tunnel_recv(lfrp_socket* socket_state, tunnel_receive_stage stage);
 int add_packet_recv_data(lfrp_socket* socket_state, char* data, int count);
 int add_tunnel_recv_data(lfrp_socket* socket_state, char* data, int count, tunnel_receive_stage stage);

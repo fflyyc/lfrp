@@ -4,6 +4,8 @@
 
 namespace
 {
+// The length identifies which array holds the full stream. Crossing the inline
+// limit copies the existing bytes to the heap so callers still see one contiguous range.
 bool add_data_to_socket_buffer(char inline_buffer[], char*& buffer_ptr, int& buffered_length, int& buffer_capacity, char* data_ptr, int result)
 {
     // Copy the incoming data.
@@ -53,6 +55,8 @@ bool add_data_to_socket_buffer(char inline_buffer[], char*& buffer_ptr, int& buf
 
 bool remove_data_from_socket_buffer(char inline_buffer[], char*& buffer_ptr, int& buffered_length, int& buffer_capacity, char* destination_buffer, int& packet_length)
 {
+    // Slide the unconsumed suffix to the front. A null destination is used when the
+    // caller has already handled those bytes and only needs to advance the stream.
     if (packet_length <= 0 || buffered_length < packet_length)
         return false;
 
@@ -127,14 +131,14 @@ int parse_packet_header(lfrp_socket* socket_state)
     {
         if (socket_state->buffered_length >= lfrp_pack_size_header)
         {
-            // nothing added for Tun pack
+            // Tunnel control messages have no fields beyond the base header.
         }
     }
     else if (socket_state->type_code == packet_type_heartbeat)
     {
         if (socket_state->buffered_length >= lfrp_pack_size_header)
         {
-            // nothing added for Tun pack
+            // Heartbeats have no role, connection ID, or payload to extract.
         }
     }
 
@@ -177,6 +181,8 @@ void consume_wire_bytes(lfrp_socket& socket_state, int count)
 
 void append_plain_packet(lfrp_socket& socket_state, char* wire_bytes, int wire_length, int packet_length)
 {
+    // Keep only the length from the decoded header. Copying the padded wire length
+    // would put AES padding in front of the next decoded packet or in its payload.
     const auto decrypted = decrypt_packet_bytes(wire_bytes, wire_length);
     char* plaintext = decrypted ? reinterpret_cast<char*>(decrypted.get()) : wire_bytes;
     add_data_to_socket_buffer(socket_state.inline_buffer, socket_state.buffer_ptr,
@@ -186,12 +192,15 @@ void append_plain_packet(lfrp_socket& socket_state, char* wire_bytes, int wire_l
 
 void queue_wire_packet(lfrp_socket& socket_state, send_buffer& packet)
 {
+    // Queueing hands the allocation to the socket. The send path or teardown frees it.
     encrypt_buffer(packet);
     socket_state.send_queue.push_back(packet);
 }
 
 int add_packet_recv_data(lfrp_socket* socket_state, char* data, int count)
 {
+    // One recv can contain part of a frame, several frames, or both. Decode as many
+    // complete frames as possible and preserve the raw suffix for the next recv.
     append_wire_bytes(*socket_state, data, count);
     const int available = socket_state->wire_buffered_length;
     char* wire_bytes = get_wire_buffer(*socket_state);
@@ -231,6 +240,8 @@ int lfrp_recv(lfrp_socket* socket_state, record_type)
 
 int add_tunnel_recv_data(lfrp_socket* socket_state, char* data, int count, tunnel_receive_stage stage)
 {
+    // The relay decodes registration for routing. Once it reaches a data or control
+    // frame on an established link, the wire-forwarding path takes over from that byte.
     append_wire_bytes(*socket_state, data, count);
     const int available = socket_state->wire_buffered_length;
     char* wire_bytes = get_wire_buffer(*socket_state);
@@ -244,23 +255,30 @@ int add_tunnel_recv_data(lfrp_socket* socket_state, char* data, int count, tunne
                                                          type_code, packet_length);
         if (wire_length < 0)
             return wire_length;
-        if (wire_length == 0 || wire_length > available - consumed)
+        if (wire_length == 0)
             break;
 
-        if (type_code == packet_type_auth_server || type_code == packet_type_auth_visitor)
+        const bool registration = type_code == packet_type_auth_server || type_code == packet_type_auth_visitor;
+        const bool heartbeat = type_code == packet_type_heartbeat;
+        // Both control types have fixed lengths. Reject an invalid registration
+        // header immediately instead of waiting for a body that cannot be valid.
+        if ((registration && packet_length != lfrp_pack_size_auth) ||
+            (heartbeat && packet_length != lfrp_pack_size_header) ||
+            (stage == tunnel_receive_stage::awaiting_auth && !registration && !heartbeat))
+            return -110;
+        if (wire_length > available - consumed)
+            break;
+
+        if (registration)
         {
-            if (packet_length != lfrp_pack_size_auth)
-                return -110;
             append_plain_packet(*socket_state, wire_bytes + consumed, wire_length, packet_length);
             consumed += wire_length;
+            // Stop at the first registration so the caller can pair the endpoints.
+            // Payload bytes coalesced with it remain here for the new owner to forward.
             break;
         }
-        if (type_code != packet_type_heartbeat)
-        {
-            if (stage == tunnel_receive_stage::awaiting_auth)
-                return -110;
+        if (!heartbeat)
             break;
-        }
 
         // A heartbeat can arrive before login and does not establish the connection.
         consumed += wire_length;
@@ -268,6 +286,10 @@ int add_tunnel_recv_data(lfrp_socket* socket_state, char* data, int count, tunne
 
     consume_wire_bytes(*socket_state, consumed);
     const int result = parse_packet_header(socket_state);
+    // Negative service numbers are reserved for internal routing state.
+    if ((socket_state->type_code == packet_type_auth_server || socket_state->type_code == packet_type_auth_visitor) &&
+        socket_state->service_number < 0)
+        return -110;
     return result < 0 ? result : count;
 }
 
@@ -296,6 +318,8 @@ void fetch_one_packet(lfrp_socket* socket_state, char* destination_buffer)
 
 bool move_send_packet(lfrp_socket* source_socket, lfrp_socket* destination_socket)
 {
+    // On the endpoint side, move a decoded frame to the business socket's queue.
+    // The writer skips the LFRP data header so the original TCP peer sees only its payload.
     bool send_to_destination = false;
     if (source_socket->buffered_length >= source_socket->packet_length && source_socket->packet_length > 0)
     {
@@ -306,7 +330,6 @@ bool move_send_packet(lfrp_socket* source_socket, lfrp_socket* destination_socke
             buf.buffer_ptr = new char[source_socket->packet_length];
             fetch_one_packet(source_socket, buf.buffer_ptr);
             destination_socket->send_queue.push_back(buf);
-            //pair.visitor_side->Op = lfrp_op_write;
             send_to_destination = true;
 
             int type_code, payload_packet_length, socket_id, sequence;
@@ -337,6 +360,9 @@ bool move_send_packet(lfrp_socket* source_socket, lfrp_socket* destination_socke
 
 bool move_send_wire_packets(lfrp_socket* source_socket, lfrp_socket* destination_socket)
 {
+    // Relay only complete frames. Both proxies use the same packet format and key,
+    // so the destination queue can send their original encoded bytes unchanged.
+    // Heartbeats are consumed at the relay because they describe the source tunnel's health.
     const int available = source_socket->wire_buffered_length;
     char* wire_bytes = get_wire_buffer(*source_socket);
     int consumed = 0;

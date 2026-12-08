@@ -11,6 +11,8 @@ constexpr bool encrypt_tunnel_packets = true;
 
 int wire_size(int packet_length)
 {
+    // Padding is present only on the wire. The header and the upstream TCP payload use
+    // the original byte count, so a forwarded payload can end with real zero bytes.
     const int alignment = encrypt_tunnel_packets ? lfrp_aes_block_size : 1;
     const int padding = (alignment - packet_length % alignment) % alignment;
     if (packet_length > std::numeric_limits<int>::max() - padding)
@@ -42,6 +44,8 @@ int parse_packet_header(char* buffer_ptr, int buffered_length, int& type_code, i
 
 void make_auth_packet(packet_buffer& buf, packet_type type, int service_number)
 {
+    // A registration tells the relay which end of a service pair this connection represents.
+    // The default shared-key format carries no cryptographic proof of peer identity.
     buf.buffer_ptr = new char[lfrp_pack_size_auth];
     buf.byte_length = lfrp_pack_size_auth;
     int* fields = reinterpret_cast<int*>(buf.buffer_ptr);
@@ -53,6 +57,8 @@ void make_auth_packet(packet_buffer& buf, packet_type type, int service_number)
 
 void make_data_begin_packet(packet_buffer& buf, int socket_id, int sequence)
 {
+    // The server opens an upstream TCP connection when it receives this frame.
+    // Subsequent payload and end frames refer to the same logical connection ID.
     buf.buffer_ptr = new char[lfrp_pack_size_data_beg];
     buf.byte_length = lfrp_pack_size_data_beg;
     int* fields = reinterpret_cast<int*>(buf.buffer_ptr);
@@ -119,6 +125,8 @@ void encrypt_buffer(packet_buffer& buf)
     if (!encrypt_tunnel_packets || buf.byte_length <= 0)
         return;
 
+    // Replace the owned plaintext allocation with the padded wire representation.
+    // The legacy format encrypts individual blocks and carries no integrity tag.
     int encrypted_length = 0;
     aes_cipher cipher;
     char* encrypted_buffer_ptr = (char*)cipher.encrypt(buf.buffer_ptr, buf.byte_length, encrypted_length, true);
@@ -140,6 +148,8 @@ std::unique_ptr<unsigned char[]> decrypt_packet_bytes(char* wire_bytes, int wire
 
 int parse_wire_packet_header(char* wire_bytes, int available, int& type_code, int& packet_length)
 {
+    // The base header fits in the first AES block. Inspect it to find the frame boundary
+    // before waiting for the payload. The caller decides when the whole frame is available.
     const int header_length = wire_size(lfrp_pack_size_header);
     if (available < header_length)
         return 0;

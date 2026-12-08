@@ -11,3 +11,9 @@ bool should_process_select_set(const fd_set&)
     // Preserve the Linux loop's dispatch; its handlers inspect each descriptor.
     return true;
 }
+
+bool select_supports_socket(socket_handle sock)
+{
+    // Linux represents fd_set as a bitmap indexed by descriptor.
+    return sock >= 0 && sock < FD_SETSIZE;
+}
