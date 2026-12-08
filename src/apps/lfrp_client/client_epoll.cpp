@@ -2,7 +2,6 @@
 #include "core/logging.h"
 #include "io/packet_stream.h"
 #include "io/sequence_state.h"
-#include "core/crypto/aes.h"
 #include "io/epoll/epoll_loop.h"
 #include <atomic>
 #include <cstdlib>
@@ -16,7 +15,7 @@ void send_tun_login(lfrp_socket* tunnel_socket)
 {
     send_buffer buf;
     make_auth_packet(buf, packet_type_auth_visitor, tunnel_socket->service_number);
-    tunnel_socket->send_queue.push_back(buf);
+    queue_wire_packet(*tunnel_socket, buf);
     tunnel_socket->event_flags = lfrp_op_write;
 }
 
@@ -29,7 +28,7 @@ void send_new_client_begin(int index, lfrp_socket* socket_state, lfrp_socket* tu
     buf.created_at_seconds = get_current_milliseconds();
     const int sequence = get_next_sequence(index, seq_client, socket_state->sock);
     make_data_begin_packet(buf, socket_state->socket_id, sequence);
-    tunnel_socket->send_queue.push_back(buf);
+    queue_wire_packet(*tunnel_socket, buf);
     tunnel_socket->event_flags = lfrp_op_write;
 }
 
@@ -42,7 +41,7 @@ void do_bus_socket_err(int index, lfrp_socket* socket_state, lfrp_socket* tunnel
     make_data_end_packet(buf, socket_state->socket_id, sequence);
     if (tunnel_socket && tunnel_socket->sock != invalid_socket)
     {
-        tunnel_socket->send_queue.push_back(buf);
+        queue_wire_packet(*tunnel_socket, buf);
         //tunnel_socket->Op = lfrp_op_write;
         fire_write_event(tunnel_socket->sock);
     }
@@ -148,7 +147,7 @@ int client_read(int index, int sock, char* buffer_ptr, int count)
         socket_map& map_local_svr = server_socket_maps[index];
         lfrp_print_info("%s Cli %s,%d: Tun recv sock %d buf size %d\n", get_current_time_string(), __FUNCTION__, __LINE__, sock, count);
         record_socket_data(record_type_tun_recv, sock, buffer_ptr, count);
-        int result = add_aes_recv_data(tunnel_socket, buffer_ptr, count);
+        int result = add_packet_recv_data(tunnel_socket, buffer_ptr, count);
         if (result <= 0)
         {
             lfrp_print_error("%s Cli %s,%d: Tun SocketID %d disconnect because read err %d wsaerr %x\n", get_current_time_string(), __FUNCTION__, __LINE__, tunnel_socket->sock, result, get_last_socket_error());
@@ -216,7 +215,7 @@ int client_read(int index, int sock, char* buffer_ptr, int count)
                         make_data_end_packet(buf, tunnel_socket->socket_id, 0);
                         if (tunnel_socket && tunnel_socket->sock != invalid_socket)
                         {
-                            tunnel_socket->send_queue.push_back(buf);
+                            queue_wire_packet(*tunnel_socket, buf);
                             //tunnel_socket->Op = lfrp_op_write;
                             fire_write_event(tunnel_socket->sock);
                         }
@@ -273,7 +272,7 @@ int client_read(int index, int sock, char* buffer_ptr, int count)
             data_ptr[3] = socket_state->socket_id;
             data_ptr[4] = sequence;
             memcpy(buf.buffer_ptr + lfrp_pack_size_data, buffer_ptr, count);
-            tunnel_socket->send_queue.push_back(buf);
+            queue_wire_packet(*tunnel_socket, buf);
             //tunnel_socket->Op = lfrp_op_write;
 
             // todo, 可能连接业务的connect还没完全，发送写事件导致Svr服务异常，需要Svr连接完成后发回到Cli置状态
@@ -325,39 +324,9 @@ int client_write(int index, int sock)
             {
                 send_buffer& buf = tunnel_socket->send_queue[i];
 
-                int type_code, payload_packet_length, socket_id, sequence;
-                get_info_from_buffer(buf, type_code, payload_packet_length, socket_id, sequence);
-                lfrp_print_info("%s Cli %s,%d: Tun send socketID %d pack to TunServer size %d seq %d\n", get_current_time_string(), __FUNCTION__, __LINE__, socket_id, buf.byte_length, sequence);
-
-                // 判断所在socket是否正常，数据是否需要发送
-                //lfrp_socket* socket_state = get_sock_from_instance_map(socket_id);
-                //if (socket_state)
-                //{ //
-                //    //uint64_t uTimeRange = buf.created_at_seconds - socket_state->created_at_seconds;
-                //    //if (uTimeRange > 0x7FFFFFFF )
-                //    //{ // buf创建时间比socket创建还要早（负数转成大正数），是复用socket导致，需要丢弃
-                //    //    // todo, 下面注释改成INFO级别
-                //    //    lfrp_print_error("%s Cli %s,%d: socketID %d resued\n", get_current_time_string(), __FUNCTION__, __LINE__, socket_id);
-                //    //    delete[] buf.buffer_ptr;
-                //    //    continue;
-                //    //}
-                //}
-                //else
-                //{ // 如果socket已经销毁，不需要发送
-                //    delete[] buf.buffer_ptr;
-                //    continue;
-                //}
-
-                // 发送前加密
-                char* send_buffer_ptr = buf.buffer_ptr;
-                int send_length = buf.byte_length;
-#ifdef lfrp_use_aes
-                aes_cipher cipher;
-                send_buffer_ptr = (char*)cipher.encrypt(buf.buffer_ptr, buf.byte_length, send_length, true);
-#endif
                 //开始send
-                result = send(tunnel_socket->sock, send_buffer_ptr + buf.send_offset, send_length - buf.send_offset, lfrp_send_flags);
-                if (result > 0 && result < send_length - buf.send_offset)
+                result = send(tunnel_socket->sock, buf.buffer_ptr + buf.send_offset, buf.byte_length - buf.send_offset, lfrp_send_flags);
+                if (result > 0 && result < buf.byte_length - buf.send_offset)
                 { // 发送一半，等下次发剩余的
                     buf.send_offset += result;
                     error_code = true;
@@ -367,7 +336,7 @@ int client_write(int index, int sock)
                 }
                 if (result == socket_error && is_retryable_send_error(get_last_socket_error()))
                 { // 堵住就等下一个EPOLLOUT事件，清掉已经发送的数据
-                    lfrp_print_error("%s Cli %s,%d: send to Tun err size %d wsaerr WSAEWOULDBLOCK\n", get_current_time_string(), __FUNCTION__, __LINE__, send_length);
+                    lfrp_print_error("%s Cli %s,%d: send to Tun err size %d wsaerr WSAEWOULDBLOCK\n", get_current_time_string(), __FUNCTION__, __LINE__, buf.byte_length);
                     error_code = true;
                     send_buffers& buffers = tunnel_socket->send_queue;
                     delete_buffer_items(buffers, i);
@@ -378,9 +347,6 @@ int client_write(int index, int sock)
                     }*/
                     break;
                 }
-#ifdef lfrp_use_aes
-                delete[] send_buffer_ptr;
-#endif
                 delete[] buf.buffer_ptr;
                 buf.buffer_ptr = nullptr;
                 buf.byte_length = 0;

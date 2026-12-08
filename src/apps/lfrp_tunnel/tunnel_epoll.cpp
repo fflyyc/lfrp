@@ -2,7 +2,6 @@
 #include "core/logging.h"
 #include "io/packet_stream.h"
 #include "tunnel_connections.h"
-#include "core/crypto/aes.h"
 #include "io/epoll/epoll_loop.h"
 #include <cstdlib>
 #include <cstring>
@@ -126,49 +125,21 @@ int tunnel_process_first_read(int index, int sock, lfrp_socket* socket_state)
     socket_pair& pair = iter->second;
     if (pair.server_side && pair.server_side->sock == sock)
     {
-#ifdef lfrp_use_aes
-        if (pair.visitor_side && move_send_aes_packet(pair.server_side, pair.visitor_side))
+        if (pair.visitor_side && move_send_wire_packets(pair.server_side, pair.visitor_side))
         {
             lfrp_print_info("%s Tun %s,%d: Server send pack to Vistor\n", get_current_time_string(), __FUNCTION__, __LINE__);
             //pair.visitor_side->Op = lfrp_op_write;
             fire_write_event(pair.visitor_side->sock);
         }
-#else
-        // 包收完全了
-        if (pair.server_side->buffered_length >= pair.server_side->packet_length && pair.server_side->packet_length > 0)
-        {
-            lfrp_print_info("%s Tun %s,%d: Server recv socketID %d pack size %d seq %d\n", get_current_time_string(), __FUNCTION__, __LINE__, pair.server_side->socket_id, pair.server_side->packet_length, pair.server_side->packet_sequence);
-            if (move_send_packet(pair.server_side, pair.visitor_side))
-            {
-                lfrp_print_info("%s Tun %s,%d: Server send pack to Vistor\n", get_current_time_string(), __FUNCTION__, __LINE__);
-                //pair.visitor_side->Op = lfrp_op_write;
-                fire_write_event(pair.visitor_side->sock);
-            }
-        }
-#endif
     }
     else if (pair.visitor_side && pair.visitor_side->sock == sock)
     {
-#ifdef lfrp_use_aes
-        if (pair.server_side && move_send_aes_packet(pair.visitor_side, pair.server_side))
+        if (pair.server_side && move_send_wire_packets(pair.visitor_side, pair.server_side))
         {
             lfrp_print_info("%s Svr %s,%d: Vistor send pack to Server\n", get_current_time_string(), __FUNCTION__, __LINE__);
             //pair.server_side->Op = lfrp_op_write;
             fire_write_event(pair.server_side->sock);
         }
-#else
-        // 包收完全了
-        if (pair.visitor_side->buffered_length >= pair.visitor_side->packet_length && pair.visitor_side->packet_length > 0)
-        {
-            lfrp_print_info("%s Tun %s,%d: Vistor socketID %d recv pack size %d seq %d\n", get_current_time_string(), __FUNCTION__, __LINE__, pair.visitor_side->socket_id, pair.visitor_side->packet_length, pair.visitor_side->packet_sequence);
-            if (move_send_packet(pair.visitor_side, pair.server_side))
-            {
-                lfrp_print_info("%s Svr %s,%d: Vistor send pack to Server\n", get_current_time_string(), __FUNCTION__, __LINE__);
-                //pair.server_side->Op = lfrp_op_write;
-                fire_write_event(pair.server_side->sock);
-            }
-        }
-#endif
     }
     return 0;
 }
@@ -185,11 +156,7 @@ int tunnel_read(int index, int sock, char* buffer_ptr, int count)
         socket_pair& pair = iter->second;
         if (pair.server_side && pair.server_side->sock == sock)
         {
-#ifdef lfrp_use_aes
-            int result = add_tunnel_aes_recv_data(pair.server_side, buffer_ptr, count);
-#else
-            int result = add_aes_recv_data(pair.server_side, buffer_ptr, count);
-#endif
+            int result = add_tunnel_recv_data(pair.server_side, buffer_ptr, count);
             if (result <= 0)
             {
                 // ServerTun断开，成对关掉，不需要通知，Server和Vistor两端断开会清理
@@ -198,35 +165,17 @@ int tunnel_read(int index, int sock, char* buffer_ptr, int count)
             }
             else
             {
-#ifdef lfrp_use_aes
-                if (pair.visitor_side && move_send_aes_packet(pair.server_side, pair.visitor_side))
+                if (pair.visitor_side && move_send_wire_packets(pair.server_side, pair.visitor_side))
                 {
                     lfrp_print_info("%s Tun %s,%d: Server send pack to Vistor\n", get_current_time_string(), __FUNCTION__, __LINE__);
                     //pair.visitor_side->Op = lfrp_op_write;
                     fire_write_event(pair.visitor_side->sock);
                 }
-#else
-                // 包收完全了
-                if (pair.server_side->buffered_length >= pair.server_side->packet_length && pair.server_side->packet_length > 0)
-                {
-                    lfrp_print_info("%s Tun %s,%d: Server recv socketID %d pack size %d seq %d\n", get_current_time_string(), __FUNCTION__, __LINE__, pair.server_side->socket_id, result, pair.server_side->packet_sequence);
-                    if (move_send_packet(pair.server_side, pair.visitor_side))
-                    {
-                        lfrp_print_info("%s Tun %s,%d: Server send pack to Vistor\n", get_current_time_string(), __FUNCTION__, __LINE__);
-                        //pair.visitor_side->Op = lfrp_op_write;
-                        fire_write_event(pair.visitor_side->sock);
-                    }
-                }
-#endif
             }
         }
         else if (pair.visitor_side && pair.visitor_side->sock == sock)
         {
-#ifdef lfrp_use_aes
-            int result = add_tunnel_aes_recv_data(pair.visitor_side, buffer_ptr, count);
-#else
-            int result = add_aes_recv_data(pair.visitor_side, buffer_ptr, count);
-#endif
+            int result = add_tunnel_recv_data(pair.visitor_side, buffer_ptr, count);
             if (result <= 0)
             {
                 lfrp_print_error("%s Tun %s,%d: Vistor SocketID %d disconnect because read from Server err %d wsaerr %x\n", get_current_time_string(), __FUNCTION__, __LINE__, pair.visitor_side->sock, result, get_last_socket_error());
@@ -234,26 +183,12 @@ int tunnel_read(int index, int sock, char* buffer_ptr, int count)
             }
             else
             {
-#ifdef lfrp_use_aes
-                if (pair.server_side && move_send_aes_packet(pair.visitor_side, pair.server_side))
+                if (pair.server_side && move_send_wire_packets(pair.visitor_side, pair.server_side))
                 {
                     lfrp_print_info("%s Svr %s,%d: Vistor send pack to Server\n", get_current_time_string(), __FUNCTION__, __LINE__);
                     //pair.server_side->Op = lfrp_op_write;
                     fire_write_event(pair.server_side->sock);
                 }
-#else
-                // 包收完全了
-                if (pair.visitor_side->buffered_length >= pair.visitor_side->packet_length && pair.visitor_side->packet_length > 0)
-                {
-                    lfrp_print_info("%s Tun %s,%d: Vistor socketID %d recv pack size %d seq %d\n", get_current_time_string(), __FUNCTION__, __LINE__, pair.visitor_side->socket_id, result, pair.visitor_side->packet_sequence);
-                    if (move_send_packet(pair.visitor_side, pair.server_side))
-                    {
-                        lfrp_print_info("%s Svr %s,%d: Vistor send pack to Server\n", get_current_time_string(), __FUNCTION__, __LINE__);
-                        //pair.server_side->Op = lfrp_op_write;
-                        fire_write_event(pair.server_side->sock);
-                    }
-                }
-#endif
             }
         }
     }
@@ -266,11 +201,7 @@ int tunnel_read(int index, int sock, char* buffer_ptr, int count)
             return 0;
         }
 
-#ifdef lfrp_use_aes
-        int result = add_tunnel_aes_recv_data(socket_state, buffer_ptr, count);
-#else
-        int result = add_aes_recv_data(socket_state, buffer_ptr, count);
-#endif
+        int result = add_tunnel_recv_data(socket_state, buffer_ptr, count);
         if (result <= 0)
         {
             lfrp_print_error("%s Tun %s,%d: new SocketID %d disconnect because read from Server err %d wsaerr %x\n", get_current_time_string(), __FUNCTION__, __LINE__, socket_state->sock, result, get_last_socket_error());
@@ -326,20 +257,6 @@ int tunnel_write(int index, int sock)
                 {
                     send_buffer& buf = pair.server_side->send_queue[i];
 
-                    // 调试日志
-                    int type_code, payload_packet_length, socket_id, sequence;
-#ifdef lfrp_use_aes
-                    aes_cipher cipher;
-                    packet_buffer decrypted_buffer;
-                    decrypted_buffer.byte_length = 0;
-                    //decrypted_buffer.buffer_ptr = (char*)cipher.decrypt(buf.buffer_ptr, buf.byte_length, decrypted_buffer.byte_length); // 调试时开启，否则靠下面的get_info_from_buffer初始化
-                    get_info_from_buffer(decrypted_buffer, type_code, payload_packet_length, socket_id, sequence);
-                    //delete[] decrypted_buffer.buffer_ptr; // 调试时开启，否则靠下面的get_info_from_buffer初始化
-#else
-                    get_info_from_buffer(buf, type_code, payload_packet_length, socket_id, sequence);
-#endif
-                    lfrp_print_info("%s Tun %s,%d: Server send socketID %d pack to BusServer size %d seq %d\n", get_current_time_string(), __FUNCTION__, __LINE__, socket_id, buf.byte_length, sequence);
-
                     //开始send
                     result = send(pair.server_side->sock, buf.buffer_ptr + buf.send_offset, buf.byte_length - buf.send_offset, lfrp_send_flags);
                     if (result > 0 && result < buf.byte_length - buf.send_offset)
@@ -392,20 +309,6 @@ int tunnel_write(int index, int sock)
                 for (int i = 0; i < pair.visitor_side->send_queue.size(); i++)
                 {
                     send_buffer& buf = pair.visitor_side->send_queue[i];
-
-                    // 调试日志
-                    int type_code, payload_packet_length, socket_id, sequence;
-#ifdef lfrp_use_aes
-                    aes_cipher cipher;
-                    packet_buffer decrypted_buffer;
-                    decrypted_buffer.byte_length = 0;
-                    //decrypted_buffer.buffer_ptr = (char*)cipher.decrypt(buf.buffer_ptr, buf.byte_length, decrypted_buffer.byte_length); // 调试时开启，否则靠下面的get_info_from_buffer初始化
-                    get_info_from_buffer(decrypted_buffer, type_code, payload_packet_length, socket_id, sequence);
-                    //delete[] decrypted_buffer.buffer_ptr; // 调试时开启，否则靠下面的get_info_from_buffer初始化
-#else
-                    get_info_from_buffer(buf, type_code, payload_packet_length, socket_id, sequence);
-#endif
-                    lfrp_print_info("%s Tun %s,%d: Vistor send sock %d socketID %d pack to Client size %d seq %d\n", get_current_time_string(), __FUNCTION__, __LINE__, pair.visitor_side->sock, socket_id, buf.byte_length, sequence);
 
                     //开始send
                     result = send(pair.visitor_side->sock, buf.buffer_ptr + buf.send_offset, buf.byte_length - buf.send_offset, lfrp_send_flags);

@@ -1,4 +1,3 @@
-#include "core/crypto/aes.h"
 #include "core/protocol/packet.h"
 
 #include <iomanip>
@@ -27,11 +26,24 @@ bool expect_packet(packet_buffer& packet, const char* plain, const char* encrypt
 
     if (encrypted)
     {
+        const int plain_length = packet.byte_length;
         encrypt_buffer(packet);
         const auto actual_encrypted = to_hex(packet);
         if (actual_encrypted != encrypted)
         {
             std::cerr << "Encrypted packet: expected " << encrypted << ", got " << actual_encrypted << '\n';
+            matched = false;
+        }
+
+        int type_code = packet_type_unknown;
+        int packet_length = 0;
+        const int partial_header = parse_wire_packet_header(packet.buffer_ptr, lfrp_pack_size_header - 1,
+                                                            type_code, packet_length);
+        const int wire_length = parse_wire_packet_header(packet.buffer_ptr, packet.byte_length,
+                                                         type_code, packet_length);
+        if (partial_header != 0 || wire_length != packet.byte_length || packet_length != plain_length)
+        {
+            std::cerr << "Wire header length does not match the received packet\n";
             matched = false;
         }
     }
@@ -43,7 +55,7 @@ bool expect_packet(packet_buffer& packet, const char* plain, const char* encrypt
 
 int main()
 {
-    aes_cipher::initialize_global_key("lfrp-local-test!");
+    initialize_packet_encryption("lfrp-local-test!");
     packet_buffer packet;
 
     make_auth_packet(packet, packet_type_auth_server, 1);

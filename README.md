@@ -69,3 +69,7 @@ python3 tests/loopback.py --select build/linux/select/bin --epoll bin --restart
 ```
 
 Windows 用 VS 构建后，向回环脚本传入现有 EXE 目录作为 `--select`。传入 `--baseline-select` 和 `--baseline-epoll` 可与旧版二进制交错验证。
+
+## 明文调试
+
+隧道报文默认使用 AES。需要在本机查看明文报文时，在 `src/core/protocol/packet.cpp` 将 `encrypt_tunnel_packets` 改为 `false`，重新编译并运行 `lfrp_client`、`lfrp_tunnel` 和 `lfrp_server`。三个进程须使用相同设置。调试结束后将该值恢复为 `true` 并重新编译。

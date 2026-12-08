@@ -2,8 +2,7 @@
 
 #include "core/packet_buffer.h"
 
-// The tunnel currently uses AES with packet padding.
-#define lfrp_use_aes
+#include <memory>
 
 constexpr auto lfrp_magic_number = 0xFEEFFEEF;
 constexpr int lfrp_pack_size_header = 12;
@@ -30,6 +29,11 @@ void make_data_begin_packet(packet_buffer& buf, int socket_id, int sequence);
 void make_heartbeat_packet(packet_buffer& buf);
 void make_data_end_packet(packet_buffer& buf, int socket_id, int sequence);
 void make_tunnel_end_packet(packet_buffer& buf);
+void initialize_packet_encryption(const char* key);
 void encrypt_buffer(packet_buffer& buf);
+// A null result means the wire bytes already contain plaintext.
+std::unique_ptr<unsigned char[]> decrypt_packet_bytes(char* wire_bytes, int wire_length);
+// Returns the wire length, zero for a partial header, or a negative error.
+int parse_wire_packet_header(char* wire_bytes, int available, int& type_code, int& packet_length);
 void get_info_from_buffer(packet_buffer& buf, int& type_code, int& byte_length, int& socket_id, int& sequence);
 int parse_packet_header(char* buffer_ptr, int buffered_length, int& type_code, int& packet_length);

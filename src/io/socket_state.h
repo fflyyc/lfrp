@@ -44,10 +44,10 @@ public:
 
     uint64_t created_at_seconds;
 
-    char inline_encrypted_buffer[lfrp_elem_buffer_size];
-    char* encrypted_buffer_ptr;           // 收到的原始加密流
-    int encrypted_buffered_length;
-    int encrypted_buffer_capacity;
+    char inline_wire_buffer[lfrp_elem_buffer_size];
+    char* wire_buffer_ptr;           // TCP 收到的原始隧道数据
+    int wire_buffered_length;
+    int wire_buffer_capacity;
 };
 
 typedef std::vector<lfrp_socket*> socket_vector;

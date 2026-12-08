@@ -1,11 +1,30 @@
 #include "core/protocol/packet.h"
 #include "core/crypto/aes.h"
 
+#include <cstring>
+#include <limits>
+
+namespace
+{
+// Set to false in all three proxy programs for local plaintext debugging.
+constexpr bool encrypt_tunnel_packets = true;
+
+int wire_size(int packet_length)
+{
+    const int alignment = encrypt_tunnel_packets ? lfrp_aes_block_size : 1;
+    const int padding = (alignment - packet_length % alignment) % alignment;
+    if (packet_length > std::numeric_limits<int>::max() - padding)
+        return -110;
+    return packet_length + padding;
+}
+} // namespace
+
 int parse_packet_header(char* buffer_ptr, int buffered_length, int& type_code, int& packet_length)
 {
     if (buffered_length >= lfrp_pack_size_header)
     {
-        int* stream_buffer = (int*)buffer_ptr;
+        int stream_buffer[3];
+        std::memcpy(stream_buffer, buffer_ptr, sizeof(stream_buffer));
         if (stream_buffer[0] == lfrp_magic_number)
         {
             type_code = stream_buffer[1];
@@ -76,9 +95,15 @@ void make_tunnel_end_packet(packet_buffer& buf)
     data_ptr[2] = buf.byte_length;
 }
 
+void initialize_packet_encryption(const char* key)
+{
+    if (encrypt_tunnel_packets)
+        aes_cipher::initialize_global_key(key);
+}
+
 void encrypt_buffer(packet_buffer& buf)
 {
-    if (buf.byte_length <= 0)
+    if (!encrypt_tunnel_packets || buf.byte_length <= 0)
         return;
 
     int encrypted_length = 0;
@@ -87,6 +112,31 @@ void encrypt_buffer(packet_buffer& buf)
     delete[] buf.buffer_ptr;
     buf.buffer_ptr = encrypted_buffer_ptr;
     buf.byte_length = encrypted_length;
+}
+
+std::unique_ptr<unsigned char[]> decrypt_packet_bytes(char* wire_bytes, int wire_length)
+{
+    if (!encrypt_tunnel_packets)
+        return nullptr;
+
+    int decrypted_length = 0;
+    aes_cipher cipher;
+    return std::unique_ptr<unsigned char[]>(
+        static_cast<unsigned char*>(cipher.decrypt(wire_bytes, wire_length, decrypted_length)));
+}
+
+int parse_wire_packet_header(char* wire_bytes, int available, int& type_code, int& packet_length)
+{
+    const int header_length = wire_size(lfrp_pack_size_header);
+    if (available < header_length)
+        return 0;
+
+    const auto header = decrypt_packet_bytes(wire_bytes, header_length);
+    char* header_bytes = header ? reinterpret_cast<char*>(header.get()) : wire_bytes;
+    const int result = parse_packet_header(header_bytes, header_length, type_code, packet_length);
+    if (result < 0 || packet_length < lfrp_pack_size_header)
+        return -110;
+    return wire_size(packet_length);
 }
 
 void get_info_from_buffer(packet_buffer& buf, int& type_code, int& byte_length, int& socket_id, int& sequence)

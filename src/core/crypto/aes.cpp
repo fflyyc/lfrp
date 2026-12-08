@@ -281,7 +281,8 @@ void* aes_cipher::encrypt(void* in, int input_length, int& output_length, bool f
     if (fill && input_length % 16 > 0)
         output_length += 16 - (input_length % 16);
 
-    unsigned char* data = new unsigned char[output_length];
+    char* output = new char[output_length];
+    auto* data = reinterpret_cast<unsigned char*>(output);
     memset(data, 0x0, output_length);
     memcpy(data, in, input_length);
     for (int i = 0; i < input_length; i += 16)
@@ -293,7 +294,7 @@ void* aes_cipher::encrypt(void* in, int input_length, int& output_length, bool f
             encrypt(data + i);
     }
 
-    return (void*)data;
+    return output;
 }
 
 void* aes_cipher::decrypt(void* in, int input_length, int& output_length)

@@ -34,12 +34,10 @@ void lfrp_socket::init_member()
     // 除了析构，只有Tun会clear_buffer，没必要清除时间
     //created_at_seconds = get_current_milliseconds();
 
-#ifdef lfrp_use_aes
-    encrypted_buffer_ptr = nullptr;
-    encrypted_buffer_capacity = 0;
-    encrypted_buffered_length = 0;
-    memset(inline_encrypted_buffer, 0, lfrp_elem_buffer_size);
-#endif
+    wire_buffer_ptr = nullptr;
+    wire_buffer_capacity = 0;
+    wire_buffered_length = 0;
+    memset(inline_wire_buffer, 0, lfrp_elem_buffer_size);
 }
 
 void lfrp_socket::clear_buffer()
@@ -51,16 +49,14 @@ void lfrp_socket::clear_buffer()
         buffer_capacity = 0;
     }
 
-#ifdef lfrp_use_aes
-    if (encrypted_buffer_ptr)
+    if (wire_buffer_ptr)
     {
-        delete[] encrypted_buffer_ptr;
-        encrypted_buffer_ptr = nullptr;
-        encrypted_buffer_capacity = 0;
+        delete[] wire_buffer_ptr;
+        wire_buffer_ptr = nullptr;
+        wire_buffer_capacity = 0;
     }
-    encrypted_buffered_length = 0;
-    memset(inline_encrypted_buffer, 0, lfrp_elem_buffer_size);
-#endif
+    wire_buffered_length = 0;
+    memset(inline_wire_buffer, 0, lfrp_elem_buffer_size);
 
     event_flags = 0;
     type_code = packet_type_unknown;

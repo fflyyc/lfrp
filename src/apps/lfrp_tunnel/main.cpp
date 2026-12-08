@@ -1,6 +1,6 @@
 #include "tunnel_config.h"
 #include "core/logging.h"
-#include "core/crypto/aes.h"
+#include "core/protocol/packet.h"
 #include "io/socket_connect.h"
 
 #include <cstdlib>
@@ -28,7 +28,7 @@ int main(int argc, char** argv)
         }
     }
 
-    aes_cipher::initialize_global_key(config.aes_key.c_str());
+    initialize_packet_encryption(config.aes_key.c_str());
     if (initialize_platform_sockets() != 0)
     {
         lfrp_print_socket_error("WSAStartup()");

@@ -3,7 +3,6 @@
 #include "io/packet_stream.h"
 #include "io/sequence_state.h"
 #include "io/socket_connect.h"
-#include "core/crypto/aes.h"
 #include "io/epoll/epoll_loop.h"
 #include <cstdlib>
 #include <cstring>
@@ -18,7 +17,7 @@ void send_tun_login(lfrp_socket* tunnel_socket)
 {
     send_buffer buf;
     make_auth_packet(buf, packet_type_auth_server, tunnel_socket->service_number);
-    tunnel_socket->send_queue.push_back(buf);
+    queue_wire_packet(*tunnel_socket, buf);
     tunnel_socket->event_flags = lfrp_op_write;
 }
 
@@ -35,7 +34,7 @@ void do_bus_socket_err(int index, lfrp_socket* socket_state, lfrp_socket* tunnel
     make_data_end_packet(buf, socket_state->socket_id, sequence);
     if (tunnel_socket && tunnel_socket->sock != invalid_socket)
     {
-        tunnel_socket->send_queue.push_back(buf);
+        queue_wire_packet(*tunnel_socket, buf);
         //tunnel_socket->Op = lfrp_op_write;
         fire_write_event(tunnel_socket->sock);
     }
@@ -86,7 +85,7 @@ int server_read(int index, int sock, char* buffer_ptr, int count)
     { // 处理通道连接
         lfrp_socket* tunnel_socket = socket_state;
         worker_socket_map& map_business_svr = server_socket_maps[index];
-        int result = add_aes_recv_data(tunnel_socket, buffer_ptr, count);
+        int result = add_packet_recv_data(tunnel_socket, buffer_ptr, count);
         if (result <= 0)
         {
             lfrp_print_error("%s Svr %s,%d: Tun SocketID %d disconnect because read err %d wsaerr %x\n", get_current_time_string(), __FUNCTION__, __LINE__, tunnel_socket->sock, result, get_last_socket_error());
@@ -241,7 +240,7 @@ int server_read(int index, int sock, char* buffer_ptr, int count)
             data_ptr[3] = socket_state->socket_id; // 使用客户端的SocketID
             data_ptr[4] = sequence;
             memcpy(buf.buffer_ptr + lfrp_pack_size_data, buffer_ptr, count);
-            tunnel_socket->send_queue.push_back(buf);
+            queue_wire_packet(*tunnel_socket, buf);
             //tunnel_socket->Op = lfrp_op_write;
             fire_write_event(tunnel_socket->sock);
         }
@@ -287,21 +286,10 @@ int server_write(int index, int sock)
             {
                 send_buffer& buf = tunnel_socket->send_queue[i];
 
-                int type_code, payload_packet_length, socket_id, sequence;
-                get_info_from_buffer(buf, type_code, payload_packet_length, socket_id, sequence);
-                lfrp_print_info("%s Svr %s,%d: Tun send socketID %d pack to TunSvr size %d seq %d\n", get_current_time_string(), __FUNCTION__, __LINE__, socket_id, buf.byte_length, sequence);
-
-                // 发送前加密
-                char* send_buffer_ptr = buf.buffer_ptr;
-                int send_length = buf.byte_length;
-#ifdef lfrp_use_aes
-                aes_cipher cipher;
-                send_buffer_ptr = (char*)cipher.encrypt(buf.buffer_ptr, buf.byte_length, send_length, true);
-#endif
 
                 //开始send
-                result = send(tunnel_socket->sock, send_buffer_ptr + buf.send_offset, send_length - buf.send_offset, lfrp_send_flags);
-                if (result > 0 && result < send_length - buf.send_offset)
+                result = send(tunnel_socket->sock, buf.buffer_ptr + buf.send_offset, buf.byte_length - buf.send_offset, lfrp_send_flags);
+                if (result > 0 && result < buf.byte_length - buf.send_offset)
                 { // 发送一半，等下次发剩余的
                     buf.send_offset += result;
                     error_code = true;
@@ -321,9 +309,6 @@ int server_write(int index, int sock)
                     }*/
                     break;
                 }
-#ifdef lfrp_use_aes
-                delete[] send_buffer_ptr;
-#endif
                 delete[] buf.buffer_ptr;
                 buf.buffer_ptr = nullptr;
                 buf.byte_length = 0;

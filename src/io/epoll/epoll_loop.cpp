@@ -1,5 +1,4 @@
 #include "io/epoll/epoll_loop.h"
-#include "core/crypto/aes.h"
 #include "io/packet_stream.h"
 #include "io/socket_connect.h"
 
@@ -1210,7 +1209,7 @@ int send_service_heartbeat(int sock)
         {
             send_buffer buf;
             make_heartbeat_packet(buf);
-            socket_ptr->send_queue.push_back(buf);
+            queue_wire_packet(*socket_ptr, buf);
             fire_write_event(sock);
         }
     }

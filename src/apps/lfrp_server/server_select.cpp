@@ -2,7 +2,6 @@
 #include "core/logging.h"
 #include "io/packet_stream.h"
 #include "io/sequence_state.h"
-#include "core/crypto/aes.h"
 #include "io/select/select_loop.h"
 #include <algorithm>
 #include <cstdlib>
@@ -23,7 +22,7 @@ void do_bus_socket_err(lfrp_socket* socket_state, lfrp_socket* tunnel_socket)
     make_data_end_packet(buf, socket_state->socket_id, sequence);
     if (tunnel_socket && tunnel_socket->sock != invalid_socket)
     {
-        tunnel_socket->send_queue.push_back(buf);
+        queue_wire_packet(*tunnel_socket, buf);
         tunnel_socket->event_flags = lfrp_op_write;
     }
 }
@@ -186,7 +185,7 @@ int process_read(lfrp_socket* tunnel_socket, socket_map& map_business_svr, fd_se
                     data_ptr[3] = iter->first; // 使用客户端的SocketID
                     data_ptr[4] = sequence;
                     memcpy(buf.buffer_ptr + lfrp_pack_size_data, inline_buffer, result);
-                    tunnel_socket->send_queue.push_back(buf);
+                    queue_wire_packet(*tunnel_socket, buf);
                     tunnel_socket->event_flags = lfrp_op_write;
                 }
             }
@@ -225,40 +224,26 @@ int process_write(lfrp_socket* tunnel_socket, socket_map& map_svr, fd_set& write
             {
                 send_buffer& buf = tunnel_socket->send_queue[i];
 
-                int type_code, payload_packet_length, socket_id, sequence;
-                get_info_from_buffer(buf, type_code, payload_packet_length, socket_id, sequence);
-                lfrp_print_info("%s Svr %s,%d: Tun send socketID %d pack to TunSvr size %d seq %d\n", get_current_time_string(), __FUNCTION__, __LINE__, socket_id, buf.byte_length, sequence);
-
-                // 发送前加密
-                char* send_buffer_ptr = buf.buffer_ptr;
-                int send_length = buf.byte_length;
-#ifdef lfrp_use_aes
-                aes_cipher cipher;
-                send_buffer_ptr = (char*)cipher.encrypt(buf.buffer_ptr, buf.byte_length, send_length, true);
-#endif
 
                 //开始send
-                //result = send(tunnel_socket->sock, send_buffer_ptr, send_length, lfrp_send_flags);
+                //result = send(tunnel_socket->sock, buf.buffer_ptr, buf.byte_length, lfrp_send_flags);
                 int send_offset = 0;
-                result = send(tunnel_socket->sock, send_buffer_ptr + send_offset, send_length - send_offset, lfrp_send_flags);
-                while ((result > 0 && result < send_length - send_offset) || (result == socket_error && is_retryable_send_error(get_last_socket_error())))
+                result = send(tunnel_socket->sock, buf.buffer_ptr + send_offset, buf.byte_length - send_offset, lfrp_send_flags);
+                while ((result > 0 && result < buf.byte_length - send_offset) || (result == socket_error && is_retryable_send_error(get_last_socket_error())))
                 { // 缓冲区堵塞等一下重发
-                    if (result > 0 && result < send_length - send_offset)
+                    if (result > 0 && result < buf.byte_length - send_offset)
                     {
-                        lfrp_print_error("%s Svr %s,%d: send to Server err size %d send %d wsaerr WSAEWOULDBLOCK\n", get_current_time_string(), __FUNCTION__, __LINE__, send_length, result);
+                        lfrp_print_error("%s Svr %s,%d: send to Server err size %d send %d wsaerr WSAEWOULDBLOCK\n", get_current_time_string(), __FUNCTION__, __LINE__, buf.byte_length, result);
                         send_offset += result;
                     }
                     else if (result == socket_error && is_retryable_send_error(get_last_socket_error()))
                     {
-                        lfrp_print_error("%s Svr %s,%d: send to Server err size %d wsaerr WSAEWOULDBLOCK\n", get_current_time_string(), __FUNCTION__, __LINE__, send_length);
+                        lfrp_print_error("%s Svr %s,%d: send to Server err size %d wsaerr WSAEWOULDBLOCK\n", get_current_time_string(), __FUNCTION__, __LINE__, buf.byte_length);
                         lfrp_sleep(1);
                     }
-                    result = send(tunnel_socket->sock, send_buffer_ptr + send_offset, send_length - send_offset, lfrp_send_flags);
+                    result = send(tunnel_socket->sock, buf.buffer_ptr + send_offset, buf.byte_length - send_offset, lfrp_send_flags);
                 }
-                //record_socket_data(record_type_tun_send, tunnel_socket->sock, send_buffer_ptr, send_length);
-#ifdef lfrp_use_aes
-                delete[] send_buffer_ptr;
-#endif
+                //record_socket_data(record_type_tun_send, tunnel_socket->sock, buf.buffer_ptr, buf.byte_length);
                 delete[] buf.buffer_ptr;
                 buf.buffer_ptr = nullptr;
                 buf.byte_length = 0;
@@ -370,7 +355,7 @@ void send_tun_login(lfrp_socket* tunnel_socket)
 {
     send_buffer buf;
     make_auth_packet(buf, packet_type_auth_server, active_config.service_number);
-    tunnel_socket->send_queue.push_back(buf);
+    queue_wire_packet(*tunnel_socket, buf);
     tunnel_socket->event_flags = lfrp_op_write;
 }
 
@@ -432,7 +417,7 @@ int main_select()
                         last_heartbeat_seconds = now_seconds;
                         send_buffer buf;
                         make_heartbeat_packet(buf);
-                        tunnel_endpoint.send_queue.push_back(buf);
+                        queue_wire_packet(tunnel_endpoint, buf);
                         tunnel_endpoint.event_flags = lfrp_op_write;
                     }
                 }
