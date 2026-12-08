@@ -6,20 +6,20 @@ namespace
 {
 bool add_data_to_socket_buffer(char inline_buffer[], char*& buffer_ptr, int& buffered_length, int& buffer_capacity, char* data_ptr, int result)
 {
-    // 拷贝数据
+    // Copy the incoming data.
     if (buffered_length + result <= lfrp_elem_buffer_size)
-    { // 只用Buffer
+    { // Use only the inline buffer.
         memcpy(&(inline_buffer[buffered_length]), data_ptr, result);
         buffered_length += result;
     }
     else
-    { // 新数据存在buffer_ptr
+    { // Append incoming data to the heap buffer.
         char* new_buffer = nullptr;
         if (buffered_length + result > buffer_capacity)
-        { // 原存储不够（原先存Buffer或buffer_ptr）
-            // 2倍扩张
+        { // The current buffer, whether inline or on the heap, is too small.
+            // Double the capacity.
             if (buffer_capacity == 0)
-                buffer_capacity = lfrp_elem_buffer_size * 2;     // 初始2倍
+                buffer_capacity = lfrp_elem_buffer_size * 2;     // Start at twice the inline buffer capacity.
             while (buffer_capacity < buffered_length + result)
             {
                 buffer_capacity = buffer_capacity * 2;
@@ -27,21 +27,21 @@ bool add_data_to_socket_buffer(char inline_buffer[], char*& buffer_ptr, int& buf
             new_buffer = new char[buffer_capacity];
 
             if (buffered_length > lfrp_elem_buffer_size)
-            { // 原先数据存在buffer_ptr
+            { // The heap buffer holds the existing data.
                 memcpy(new_buffer, buffer_ptr, buffered_length);
                 memcpy(&(new_buffer[buffered_length]), data_ptr, result);
                 delete[] buffer_ptr;
                 buffer_ptr = new_buffer;
             }
             else
-            { // 原先数据存在Buffer
+            { // The inline buffer holds the existing data.
                 memcpy(new_buffer, inline_buffer, buffered_length);
                 memcpy(&(new_buffer[buffered_length]), data_ptr, result);
                 buffer_ptr = new_buffer;
             }
         }
         else
-        { // 够的，肯定已经有buffer_ptr了，直接加数据即可
+        { // The heap buffer has room for the incoming data.
             memcpy(&(buffer_ptr[buffered_length]), data_ptr, result);
         }
 
@@ -61,11 +61,11 @@ bool remove_data_from_socket_buffer(char inline_buffer[], char*& buffer_ptr, int
         if (destination_buffer)
             memcpy(destination_buffer, buffer_ptr, packet_length);
         if (buffered_length - packet_length > lfrp_elem_buffer_size)
-        { //仍存buffer_ptr
+        { // Keep the data in the heap buffer.
             memmove(buffer_ptr, &(buffer_ptr[packet_length]), buffered_length - packet_length);
         }
         else
-        { // 移到Buffer
+        { // Move the data to the inline buffer.
             memcpy(inline_buffer, &(buffer_ptr[packet_length]), buffered_length - packet_length);
             delete[] buffer_ptr;
             buffer_ptr = nullptr;
@@ -100,7 +100,7 @@ int parse_packet_header(lfrp_socket* socket_state)
             }
             else
             {
-                // 公网上会有网络扫描，类似Cookie: mstshash = Administr
+                // Public services may receive scanner traffic such as "Cookie: mstshash = Administr".
                 return -110;
             }
         }
@@ -289,7 +289,7 @@ void fetch_one_packet(lfrp_socket* socket_state, char* destination_buffer)
     {
         socket_state->type_code = packet_type_unknown;
 
-        // 取走包要看下一个包内容，用于粘包时业务连续处理
+        // Parse the next packet after consuming this one so coalesced packets can be processed in order.
         parse_packet_header(socket_state);
     }
 }
@@ -314,7 +314,7 @@ bool move_send_packet(lfrp_socket* source_socket, lfrp_socket* destination_socke
             lfrp_print_info("%s %s,%d: socketID %d trans pack from sockID %d to sockID %d type %d size %d seq %d\n", get_current_time_string(), __FUNCTION__, __LINE__, \
                 socket_id, source_socket->sock, destination_socket->sock, type_code, payload_packet_length, sequence);
 
-            // 如果源有多个数据包，一次转过去
+            // Forward multiple buffered packets in one pass.
             parse_packet_header(source_socket);
             if (source_socket->type_code >= packet_type_data_begin && source_socket->type_code <= packet_type_data_end)
             {
@@ -325,7 +325,7 @@ bool move_send_packet(lfrp_socket* source_socket, lfrp_socket* destination_socke
                 move_send_packet(source_socket, destination_socket);
             }
             else if (source_socket->type_code == packet_type_heartbeat)
-            { // 中间如果有心跳包，取掉包进下一个循环
+            { // Consume any intervening heartbeat and continue.
                 drop_one_packet(source_socket);
                 parse_packet_header(source_socket);
                 move_send_packet(source_socket, destination_socket);
@@ -376,7 +376,7 @@ void drop_one_packet(lfrp_socket* socket_state)
         delete[] buffer_ptr;
     }
     else
-    { // 不用new节约性能
+    { // Use stack storage to avoid a heap allocation.
         char buffer[lfrp_recv_buffer_size + lfrp_pack_size_header_max];
         fetch_one_packet(socket_state, buffer);
     }

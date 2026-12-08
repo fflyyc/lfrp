@@ -6,16 +6,16 @@
 #include <mutex>
 #include <string>
 
-// 此函数务必单线程使用，里面使用了静态变量
+// Call this function from a single thread because it uses static storage.
 const char* get_current_time_string()
 {
-    // 获取当前系统时间
+    // Get the current system time.
     time_t current_time = time(nullptr);
 
-    // 将时间转换为本地时间
+    // Convert the time to local time.
     tm* local_time = localtime(&current_time);
 
-    // 使用 std::strftime 函数将时间格式化为字符串
+    // Format the time with std::strftime.
     static char time_string[100];
     strftime(time_string, sizeof(time_string), "%Y-%m-%d %H:%M:%S", local_time);
 

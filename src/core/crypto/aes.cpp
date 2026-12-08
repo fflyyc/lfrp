@@ -175,13 +175,13 @@ unsigned char aes_inverse_s_box[256] =
     0x17,0x2b,0x04,0x7e,0xba,0x77,0xd6,0x26,0xe1,0x69,0x14,0x63,0x55,0x21,0x0c,0x7d  /*f*/
 };
 
-// 全局Key
+// Global key storage.
 char aes_cipher::key_storage[128];
-// S 盒变换
+// S-box substitution table.
 unsigned char aes_cipher::s_box[256];
-// 逆 S 盒变换
+// Inverse S-box substitution table.
 unsigned char aes_cipher::inverse_s_box[256];
-// 密钥
+// Expanded round keys.
 unsigned char aes_cipher::round_keys[11][4][4];
 
 aes_cipher::aes_cipher()
@@ -287,7 +287,7 @@ void* aes_cipher::encrypt(void* in, int input_length, int& output_length, bool f
     memcpy(data, in, input_length);
     for (int i = 0; i < input_length; i += 16)
     {
-        // 不足16位的用异或加密
+        // Use XOR for the remaining bytes in a partial 16-byte block.
         if (output_length - i < 16)
             apply_xor(data + i, output_length - i);
         else

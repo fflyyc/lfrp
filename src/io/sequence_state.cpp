@@ -7,7 +7,7 @@
 static sequence_map map_seq;
 int get_next_sequence(sequence_kind type_code, int socket_id)
 {
-    // 无效连接或者刚开始连接Seq都为0
+    // Invalid and newly established connections have sequence number zero.
     if (socket_id == invalid_socket)
     {
         return 0;

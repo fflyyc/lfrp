@@ -10,16 +10,16 @@
 
 namespace
 {
-socket_pair_map* socket_pair_maps = nullptr;    // 提供服务和访问者对数组，一个工作线程使用一个Map
+socket_pair_map* socket_pair_maps = nullptr;    // Each worker owns a map of service and visitor socket pairs.
 
-// only_delete控制是否Close
+// only_delete controls whether cleanup also closes the underlying sockets.
 void delete_socket_pair(socket_pair_map& map_socket_pair, int service_num, bool only_delete)
 {
     socket_pair pair;
     pair.server_side = pair.visitor_side = nullptr;
     socket_pair_iterator iter = map_socket_pair.find(service_num);
     if (iter != map_socket_pair.end())
-    {  // 业务Number有在用，因为整对关掉，不需要通知，Server和Vistor两端断开会清理
+    {  // The service number is already in use. Close the existing pair so both endpoints clean up on disconnect.
         pair = iter->second;
         map_socket_pair.erase(iter);
     }
@@ -53,7 +53,7 @@ int process_first_read_packet(int index, int sock, lfrp_socket* socket_state)
         pair.visitor_side = nullptr;
         socket_pair_maps[index].insert(std::make_pair(socket_state->service_number, pair));
 
-        // 取掉认证包
+        // Consume the authentication packet.
         char* buffer_ptr = new char[socket_state->packet_length];
         fetch_one_packet(socket_state, buffer_ptr);
         delete[] buffer_ptr;
@@ -64,7 +64,7 @@ int process_first_read_packet(int index, int sock, lfrp_socket* socket_state)
         if (iter == socket_pair_maps[index].end())
         {
             lfrp_print_error("%s Tun %s,%d: new SocketID %d disconnect because no server number find\n", get_current_time_string(), __FUNCTION__, __LINE__, socket_state->sock);
-            // 没有服务，失败
+            // Reject the visitor because no service is registered.
             close_lfrp_socket(socket_state);
             delete socket_state;
             return -1;
@@ -72,14 +72,14 @@ int process_first_read_packet(int index, int sock, lfrp_socket* socket_state)
         else if (iter->second.server_side)
         {
             if (iter->second.visitor_side)
-            { // 删除之前的Vistor，并通知业务
+            { // Remove the previous visitor and notify the service.
                 lfrp_print_error("%s Tun %s,%d: Vistor SocketID %d disconnect because new Vistor connect\n", get_current_time_string(), __FUNCTION__, __LINE__, iter->second.visitor_side->sock);
                 close_visitor_socket(iter->second);
                 fire_write_event(iter->second.server_side->sock);
             }
             iter->second.visitor_side = socket_state;
 
-            // 取掉认证包
+            // Consume the authentication packet.
             char* buffer_ptr = new char[socket_state->packet_length];
             fetch_one_packet(socket_state, buffer_ptr);
             delete[] buffer_ptr;
@@ -88,7 +88,7 @@ int process_first_read_packet(int index, int sock, lfrp_socket* socket_state)
     else // if (socket_state->type_code == packet_type_data)
     {
         lfrp_print_error("%s Tun %s,%d: new SocketID %d disconnect because first pack type is not auth type\n", get_current_time_string(), __FUNCTION__, __LINE__, socket_state->sock);
-        // 第一个包必须认证，否则断开
+        // Close a connection if its first packet fails authentication.
         close_lfrp_socket(socket_state);
         delete socket_state;
         return -1;
@@ -96,7 +96,7 @@ int process_first_read_packet(int index, int sock, lfrp_socket* socket_state)
     return 0;
 }
 
-// 仅处理已读取的数据
+// Process only the data already read.
 int tunnel_process_first_read(int index, int sock, lfrp_socket* socket_state)
 {
     if (socket_state == nullptr)
@@ -109,9 +109,9 @@ int tunnel_process_first_read(int index, int sock, lfrp_socket* socket_state)
         return 0;
     }
 
-    // 处理第一个认证包
+    // Handle the first authentication packet.
     if (process_first_read_packet(index, sock, socket_state) < 0)
-    { // 解析第一个包失败，不再往下转包
+    { // Stop forwarding if parsing the first packet fails.
         return -1;
     }
 
@@ -146,7 +146,7 @@ int tunnel_process_first_read(int index, int sock, lfrp_socket* socket_state)
 
 int tunnel_read(int index, int sock, char* buffer_ptr, int count)
 {
-    // 类似上面的process_read区分业务处理
+    // Dispatch by endpoint role as in the read path.
     int service_num = get_service_number(sock);
     int thread_index = service_num == -1 ? get_thread_index_by_num(sock) : get_thread_index_by_num(service_num);
     std::vector<int> deleted_pairs;
@@ -159,7 +159,7 @@ int tunnel_read(int index, int sock, char* buffer_ptr, int count)
             int result = add_tunnel_recv_data(pair.server_side, buffer_ptr, count, tunnel_receive_stage::forwarding);
             if (result <= 0)
             {
-                // ServerTun断开，成对关掉，不需要通知，Server和Vistor两端断开会清理
+                // Close both sockets when the server tunnel disconnects. Both endpoints clean up on disconnect.
                 close_server_socket(pair);
                 delete_socket_pair(socket_pair_maps[index], service_num,true);
             }
@@ -193,8 +193,8 @@ int tunnel_read(int index, int sock, char* buffer_ptr, int count)
         }
     }
     else
-    { // 新请求？比如vistor被Server断开删除了仍收到读消息怎么办？按照第一个包解析非法退出？
-        lfrp_socket* socket_state = get_sock_from_instance_map(sock); // todo, 实例放工作线程建立可以减少阻塞，但是要管理新连接不发请求的关掉，避免攻击
+    { // Treat an unpaired socket as a new connection. A late read on a removed visitor may fail first-packet validation.
+        lfrp_socket* socket_state = get_sock_from_instance_map(sock); // TODO: Allocate socket state on the worker to reduce main-thread stalls. Idle new connections still need a timeout.
         if (socket_state == nullptr)
         {
             lfrp_print_error("%s Tun %s,%d: new SocketID %d cant find instance\n", get_current_time_string(), __FUNCTION__, __LINE__, sock);
@@ -205,23 +205,23 @@ int tunnel_read(int index, int sock, char* buffer_ptr, int count)
         if (result <= 0)
         {
             lfrp_print_error("%s Tun %s,%d: new SocketID %d disconnect because read from Server err %d wsaerr %x\n", get_current_time_string(), __FUNCTION__, __LINE__, socket_state->sock, result, get_last_socket_error());
-            // 新socket有问题，直接清除删掉
+            // Close and remove the failed socket.
             close_lfrp_socket(socket_state);
             delete socket_state;
         }
         else
         {
-            // 包收完全了
+            // A complete packet has arrived.
             if (socket_state->buffered_length >= socket_state->packet_length && socket_state->packet_length > 0 && socket_state->packet_length > 0)
             {
                 lfrp_print_info("%s Tun %s,%d: new socket recv pack size %d\n", get_current_time_string(), __FUNCTION__, __LINE__, result);
-                // 新连接设置到对应的线程
+                // Assign the new connection to the worker for its service number.
                 int thread_index = get_thread_index_by_num(socket_state->service_number);
                 set_service_number(sock, socket_state->service_number);
 
-                // 新连接如果线程不对应，需要转到对应线程处理
+                // Hand off the connection if it belongs to a different worker.
                 if (thread_index != index)
-                { // 已经收了包但不处理，等切换到SN线程再处理
+                { // Keep the packet buffered until the service-number worker can process it.
                     fire_trans_event(sock);
                     return 0;
                 }
@@ -274,12 +274,12 @@ int tunnel_close(int index, int sock)
         return 0;
     }
 
-    // 类似上面的process_read区分业务处理
+    // Dispatch by endpoint role as in the read path.
     int result = 0;
     int service_num = get_service_number(sock);
     int thread_index = service_num == -1 ? get_thread_index_by_num(sock) : get_thread_index_by_num(service_num);
     if (thread_index != index)
-    { // Socket可用会收到可读和可写，可读会trans，但第一个可写会进这里不匹配
+    { // A new socket can be readable and writable at once. The first write event can arrive before the read path finishes the handoff.
         lfrp_print_error("%s Tun %s,%d: tunnel_close SocketID %d thread index %d error\n", get_current_time_string(), __FUNCTION__, __LINE__, sock, index);
         return 0;
     }
@@ -293,7 +293,7 @@ int tunnel_close(int index, int sock)
             if (pair.server_side && pair.server_side->sock == sock)
             {
                 lfrp_print_error("%s Tun %s,%d: server socketID %d close\n", get_current_time_string(), __FUNCTION__, __LINE__, sock);
-                // ServerTun断开，成对关掉，不需要通知，Server和Vistor两端断开会清理
+                // Close both sockets when the server tunnel disconnects. Both endpoints clean up on disconnect.
                 close_server_socket(pair);
                 delete_socket_pair(socket_pair_maps[index], service_num, true);
                 return 0;
@@ -301,7 +301,7 @@ int tunnel_close(int index, int sock)
             else if (pair.visitor_side && pair.visitor_side->sock == sock)
             {
                 lfrp_print_error("%s Tun %s,%d: cli socketID %d close\n", get_current_time_string(), __FUNCTION__, __LINE__, sock);
-                // 访问者关闭，发结束消息给Server
+                // Send an end message to the server when the visitor disconnects.
                 close_visitor_socket(pair);
                 return 0;
             }
@@ -326,12 +326,12 @@ int run_tunnel(const tunnel_config& config)
     int result = 0;
     epoll_init();
     init_log("./lfrp_tunnel.txt");
-    // 初始化epooll工作线程相关
+    // Initialize the epoll worker threads.
     set_bus_worker_callbacks(tunnel_read, tunnel_write, tunnel_close, tunnel_process_first_read, nullptr, tunnel_timer);
     init_worker_threads();
     socket_pair_maps = new socket_pair_map[thread_count];
 
-    // 监听端口
+    // Listen for tunnel connections.
     socket_handle listening_socket = invalid_socket;
     result = epoll_listen_socket(epoll_fd, listening_socket, config.tunnel_bind_host.c_str(), config.port);
     if (result != 0)

@@ -20,22 +20,22 @@ struct sockaddr_in echo_server_client_addresses[lfrp_client_count];
 
 int tcp_client_init(const char* ip, int remote_port)
 {
-    struct sockaddr_in ser; //服务器端地址
+    struct sockaddr_in ser; // Server address.
     if (initialize_platform_sockets() != 0)
     {
         printf("Failed to load Winsock.\n");
         return -1;
     }
-    ser.sin_family = AF_INET;                        //初始化服务器地址信息
-    ser.sin_port = htons(remote_port);                     //端口转换为网络字节序
-    ser.sin_addr.s_addr = inet_addr(ip); //IP 地址转换为网络字节序
-    client_socket = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);       //创建客户端流式套接字
+    ser.sin_family = AF_INET;                        // Initialize the server address.
+    ser.sin_port = htons(remote_port);                     // Convert the port to network byte order.
+    ser.sin_addr.s_addr = inet_addr(ip); // Convert the IP address to network byte order.
+    client_socket = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);       // Create the TCP client socket.
     if (client_socket == invalid_socket)
     {
         printf("socket() Failed: %d\n", get_last_socket_error());
         return -1;
     }
-    //请求与服务器端建立 TCP 连接
+    // Connect to the server over TCP.
     if (connect(client_socket, (struct sockaddr*)&ser, sizeof(ser)) == invalid_socket)
     {
         printf("connect() Failed: %d\n", get_last_socket_error());
@@ -58,9 +58,9 @@ int tcp_client_send(unsigned char* message_buffer, int len)
 
 int tcp_client_recv(unsigned char* message_buffer, int* len)
 {
-    int result_length; //从服务器端接收的数据长度
+    int result_length; // Number of bytes received from the server.
 
-    result_length = recv(client_socket, (char*)message_buffer, lfrp_max_send_size, 0); //从服务器端接收数据
+    result_length = recv(client_socket, (char*)message_buffer, lfrp_max_send_size, 0); // Receive data from the server.
     if (result_length == 0)
         return -1;
     else if (result_length == socket_error)
@@ -69,7 +69,7 @@ int tcp_client_recv(unsigned char* message_buffer, int* len)
         return -1;
     }
     //else
-    //    printf("recv() data from server: %s\n", message_buffer); // 输出接收数据
+    //        printf("recv() data from server: %s\n", message_buffer); // Print received data.
     *len = result_length;
 
     return result_length;

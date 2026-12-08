@@ -14,100 +14,100 @@ public:
     static void initialize_global_key(const char* key);
 
     /**
-     * 加密
-     * @param in 输入加密数据
-     * @param input_length 输入加密数据长度
-     * @param output_length 输出加密后数据长度
-     * @param fill 如果不是16的整数倍，是否用0值补全。 true:用0值补全, false:用xor加密多余的数据
-     * @return 返回加密后数据
+     * Encrypt the input.
+     * @param in Plaintext input.
+     * @param input_length Number of input bytes.
+     * @param output_length Number of encrypted output bytes.
+     * @param fill Use zero padding for a partial 16-byte block when true. Use XOR for the remaining bytes when false.
+     * @return Encrypted data.
      */
     void* encrypt(void* in, int input_length, int& output_length, bool fill = false);
 
     /**
-     * 解密
-     * @param in 输入解密数据
-     * @param input_length 输入解密数据长度
-     * @param output_length 输出解密后数据长度
-     * @return 返回解密后数据
+     * Decrypt the input.
+     * @param in Ciphertext input.
+     * @param input_length Number of input bytes.
+     * @param output_length Number of decrypted output bytes.
+     * @return Decrypted data.
      */
     void* decrypt(void* in, int input_length, int& output_length);
 
 private:
     /**
-     * 密钥扩展函数 - 对128位密钥进行扩展得到 w[11][4][4]
-     * @param key 16位密钥
+     * Expand a 128-bit key into the round keys in w[11][4][4].
+     * @param key 16-byte key.
      */
     static void key_expansion(const char* key);
 
     /**
-     * 异或加解密
-     * @param in 加解密输入数据
-     * @param len 加解密输入数据长度
+     * Encrypt or decrypt with XOR.
+     * @param in Input data.
+     * @param len Number of input bytes.
      */
     void apply_xor(unsigned char* in, int len);
 
     /**
-     * 加密，传入的数组大小必须是16字节
-     * @param data 加密数据
+     * Encrypt a 16-byte block.
+     * @param data Block to encrypt.
      */
     void encrypt(unsigned char* data);
 
     /**
-     * 解密，传入的数组也必须是16字节
-     * @param data 解密数据
+     * Decrypt a 16-byte block.
+     * @param data Block to decrypt.
      */
     void decrypt(unsigned char* data);
 
     /**
-     * S 盒变换
-     * @param state 变换数据
+     * Apply the S-box substitution.
+     * @param state State to transform.
      */
     void sub_bytes(unsigned char state[][4]);
 
     /**
-     * 行变换
-     * @param state 变换数据
+     * Shift the rows.
+     * @param state State to transform.
      */
     void shift_rows(unsigned char state[][4]);
 
     /**
-     * 列变换
-     * @param state 变换数据
+     * Mix the columns.
+     * @param state State to transform.
      */
     void mix_columns(unsigned char state[][4]);
 
     /**
-     * 与扩展密钥的异或
-     * @param state 变换数据
+     * XOR the state with a round key.
+     * @param state State to transform.
      */
     void add_round_key(unsigned char state[][4], unsigned char k[][4]);
 
     /**
-     * 逆 S 盒变换
-     * @param state 变换数据
+     * Apply the inverse S-box substitution.
+     * @param state State to transform.
      */
     void inv_sub_bytes(unsigned char state[][4]);
 
     /**
-     * 逆行变换
-     * @param state 变换数据
+     * Reverse the row shifts.
+     * @param state State to transform.
      */
     void inv_shift_rows(unsigned char state[][4]);
 
     /**
-     * 逆列变换
-     * @param state 变换数据
+     * Reverse the column mixing.
+     * @param state State to transform.
      */
     void inv_mix_columns(unsigned char state[][4]);
 
 private:
-    // 本程序全局只用一个密钥，不用每次做初始化
+    // The program uses one shared key schedule, so initialize it once.
     static char key_storage[128];
-    // S 盒变换
+    // S-box substitution table.
     static unsigned char s_box[256];
-    // 逆 S 盒变换
+    // Inverse S-box substitution table.
     static unsigned char inverse_s_box[256];
-    // 密钥
+    // Expanded round keys.
     static unsigned char round_keys[11][4][4];
 };
  

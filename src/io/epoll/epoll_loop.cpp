@@ -18,17 +18,17 @@
 int epoll_fd = 0;
 int thread_count = 1;
 
-// 管道用于同步epoll的add和del到主线程
+// The pipe sends epoll add and delete requests to the main thread.
 static int pipe_fds[2] = {-1};
 
-// 定时器描述符
+// Timer file descriptor.
 static int timer_fd = -1;
 
-// 全局sock对实例的映射字典
+// Global map from socket descriptors to socket state.
 static std::shared_mutex mtx_sock_to_instance;
 static std::map<int, lfrp_socket*> map_sock_to_class;
 
-// 工作线程同步事件相关
+// Worker thread event synchronization.
 static std::atomic<bool> exit_requested{false};
 
 bool epoll_stop_requested()
@@ -52,7 +52,7 @@ static std::vector<int>* transfer_socket_queues = nullptr;
 static std::vector<int>* heartbeat_socket_queues = nullptr;
 static sequence_map* sequence_maps = nullptr;
 
-// 业务回调
+// Application callbacks.
 static fn_bus_read fn_bus_read_callback = nullptr;
 static fn_bus_write fn_bus_write_callback = nullptr;
 static fn_bus_close fn_bus_close_callback = nullptr;
@@ -60,16 +60,16 @@ static fn_bus_trans fn_bus_trans_callback = nullptr;
 static fn_bus_post_accept fn_bus_post_accept_callback = nullptr;
 static fn_bus_timer fn_bus_timer_callback = nullptr;
 
-// sock到serverNumber的字典
+// Maps socket descriptors to service numbers.
 static std::shared_mutex mtx_sock_to_svr_num;
 static std::map<int, int> map_sock_to_service_num;
 
-// 重连相关
+// Reconnect state.
 static std::mutex mtx_re_connect;
-static std::map<int, unsigned int>  map_service_num_to_time;        // 发送重连时间，收到新的会更新时间
-// 关闭相关
+static std::map<int, unsigned int>  map_service_num_to_time;        // Scheduled reconnect times. A new request refreshes the timestamp.
+// Delayed close state.
 static std::mutex mtx_delay_close;
-static std::map<int, unsigned int>  map_close_sock_to_time;        // 发送重连时间，收到新的会更新时间
+static std::map<int, unsigned int>  map_close_sock_to_time;        // Scheduled socket close times. A new request refreshes the timestamp.
 
 void add_sock_to_instance_map(int sock, lfrp_socket* socket_state)
 {
@@ -150,7 +150,7 @@ void epoll_delete_event(int epoll_fd, int fd, int state)
 
 void epoll_init()
 {
-    /* 设置每个进程允许打开的最大文件数 */
+    /* Set the maximum number of open files allowed per process. */
     struct rlimit rt;
     rt.rlim_max = rt.rlim_cur = lfrp_max_file_number;
     if (setrlimit(RLIMIT_NOFILE, &rt) == -1) {
@@ -159,7 +159,7 @@ void epoll_init()
     }
 }
 
-// 先connect再添加epoll监听，不确定在快速连接时是否会错过事件，推荐使用pre_connect_socket、process_connect_socket、epoll_post_connect_socket组合
+// Connecting before registering with epoll may miss a fast completion. Use pre_connect_socket, process_connect_socket, and epoll_post_connect_socket together.
 int epoll_connect_socket(socket_handle epoll_fd, socket_handle& connecting_socket, const char* ip_address, int port)
 {
     const int setup = pre_connect_socket(connecting_socket, ip_address, port);
@@ -246,7 +246,7 @@ void epoll_read_et_pipe(int index, int socket_fd, fn_read cb_read, fn_close cb_c
     lfrp_print_info("%s %s,%d: epoll_read_et_pipe thread %d begin\n", get_current_time_string(), __FUNCTION__, __LINE__, index);
     char buf[lfrp_recv_buffer_size];
     while (1)
-    { // et模式一直读到EAGAIN
+    { // Drain edge-triggered reads until EAGAIN.
         memset(buf, '\0', lfrp_recv_buffer_size);
         int ret = read(socket_fd, buf, lfrp_recv_buffer_size);
         lfrp_print_info("%s %s,%d: epoll_read_et_pipe thread %d recv ret %d\n", get_current_time_string(), __FUNCTION__, __LINE__, index, ret);
@@ -285,7 +285,7 @@ void epoll_read_et(int index, int socket_fd, fn_read cb_read, fn_close cb_close)
     lfrp_print_info("%s %s,%d: epoll_read_et thread %d begin\n", get_current_time_string(), __FUNCTION__, __LINE__, index);
     char buf[lfrp_recv_buffer_size];
     while (1)
-    { // et模式一直读到EAGAIN
+    { // Drain edge-triggered reads until EAGAIN.
         memset(buf, '\0', lfrp_recv_buffer_size);
         int ret = recv(socket_fd, buf, lfrp_recv_buffer_size, 0);
         lfrp_print_info("%s %s,%d: epoll_read_et thread %d recv ret %d\n", get_current_time_string(), __FUNCTION__, __LINE__, index, ret);
@@ -320,7 +320,7 @@ void epoll_read_et(int index, int socket_fd, fn_read cb_read, fn_close cb_close)
     lfrp_print_info("%s %s,%d: epoll_read_et thread %d end\n", get_current_time_string(), __FUNCTION__, __LINE__, index);
 }
 
-//ET工作模式
+// Edge-triggered event loop.
 void epoll_run_et(int epoll_fd, epoll_event* events, int event_count, socket_handle& listen_fd, fn_epoll_read cb_read, fn_epoll_write cb_write, fn_epoll_close cb_close)
 {
     lfrp_print_info("%s %s,%d: epoll_run_et has trigger %d events\n", get_current_time_string(), __FUNCTION__, __LINE__, event_count);
@@ -342,13 +342,13 @@ void epoll_run_et(int epoll_fd, epoll_event* events, int event_count, socket_han
                     lfrp_print_error("%s Tun %s,%d: accept socket setopt TCP_NODELAY error\n", get_current_time_string(), __FUNCTION__, __LINE__);
                 }
 
-                /* 非阻塞式连接 */
+                /* Nonblocking connection. */
                 int flags;
                 flags = fcntl(connection_fd, F_GETFL, NULL);
                 int operation_result = fcntl(connection_fd, F_SETFL, flags | O_NONBLOCK);
 
                 lfrp_print_info("%s Tun %s,%d: accept new socketID %d\n", get_current_time_string(), __FUNCTION__, __LINE__, connection_fd);
-                // todo, 新socket实例放主线程这里会影响速度，Tun改到放到read里，但是要管理新连接不发请求的关掉，避免攻击；Cli的Accept需要注意，改的时候也要处理
+                // TODO: Allocating socket state on the main thread slows acceptance. For the tunnel, consider deferring allocation to the read path and still time out idle connections. Keep the client accept path in mind as well.
                 lfrp_socket* socket_state = new lfrp_socket;
                 socket_state->sock = connection_fd;
                 add_sock_to_instance_map(connection_fd, socket_state);
@@ -364,7 +364,7 @@ void epoll_run_et(int epoll_fd, epoll_event* events, int event_count, socket_han
             }
         }
         else if (socket_fd == pipe_fds[0])
-        { // 收到pipe
+        { // The notification pipe is readable.
             if (events[i].events & EPOLLIN)
             {
                 epoll_read_et_pipe(0, socket_fd, pipe_read, pipe_close);
@@ -372,7 +372,7 @@ void epoll_run_et(int epoll_fd, epoll_event* events, int event_count, socket_han
         }
         else if (socket_fd == timer_fd)
         {
-            // 1秒定时器触发
+            // The one-second timer fired.
             if (fn_bus_timer_callback)
             {
                 fn_bus_timer_callback();
@@ -390,9 +390,9 @@ void epoll_run_et(int epoll_fd, epoll_event* events, int event_count, socket_han
                 if (cb_write(socket_fd) < 0)
                     cb_close(socket_fd);
             }
-            //else //  EPOLLRDHUP | EPOLLERR 等都认为关闭
+            //else // Treat EPOLLRDHUP and EPOLLERR as close events.
             if ((events[i].events & EPOLLRDHUP) || (events[i].events & EPOLLERR))
-            { // todo，综合关闭的状态去释放
+            { // TODO: Consider all close flags when releasing the socket.
                 cb_close(socket_fd);
             }
         }
@@ -431,12 +431,12 @@ int get_thread_index_by_num(int number)
 
 int get_thread_index(int sock)
 {
-    int thread_index = get_thread_index_by_num(sock); // 新请求按模确定工作线程
+    int thread_index = get_thread_index_by_num(sock); // Assign new connections to workers by taking the socket descriptor modulo the worker count.
     read_lock lock_sock(mtx_sock_to_svr_num);
     std::map<int, int>::iterator iter = map_sock_to_service_num.find(sock);
     if (iter != map_sock_to_service_num.end())
     {
-        thread_index = get_thread_index_by_num(iter->second); // 有服务号的，按照服务号配对，这样成对操作无需加锁
+        thread_index = get_thread_index_by_num(iter->second); // Route paired sockets to the same worker by service number so pair operations need no lock.
     }
     lock_sock.unlock();
     return thread_index;
@@ -449,7 +449,7 @@ int get_service_number(int sock)
     std::map<int, int>::iterator iter = map_sock_to_service_num.find(sock);
     if (iter != map_sock_to_service_num.end())
     {
-        service_num = iter->second; // 有服务号的，按照服务号配对，这样成对操作无需加锁
+        service_num = iter->second; // Route paired sockets to the same worker by service number so pair operations need no lock.
     }
     lock_sock.unlock();
     return service_num;
@@ -478,7 +478,7 @@ void set_service_number(int sock, int service_num)
     }
 }
 
-// sock到serverNumber的字典
+// Maps socket descriptors to service numbers.
 static std::shared_mutex mtx_svr_num_to_sock;
 static std::map<int, int> map_svr_num_to_sock;
 int get_socket_by_service_number(int service_num)
@@ -488,7 +488,7 @@ int get_socket_by_service_number(int service_num)
     std::map<int, int>::iterator iter = map_svr_num_to_sock.find(service_num);
     if (iter != map_svr_num_to_sock.end())
     {
-        sock = iter->second; // 有服务号的，按照服务号配对，这样成对操作无需加锁
+        sock = iter->second; // Route paired sockets to the same worker by service number so pair operations need no lock.
     }
     lock_sock.unlock();
     return sock;
@@ -532,7 +532,7 @@ std::vector<int> get_active_service_sockets()
     return socket_queue;
 }
 
-// 运行于主线程，分配socket到对应线程处理
+// The main thread assigns the socket to its worker.
 int fire_read_event(int sock)
 {
     int thread_index = get_thread_index(sock);
@@ -544,7 +544,7 @@ int fire_read_event(int sock)
     return 0;
 }
 
-// 运行于主线程，是水平触发；运行于工作线程，是有数据要发送了
+// On the main thread, this is a level-triggered readiness notification. On a worker, it means data is ready to send.
 int fire_write_event(int sock)
 {
     int thread_index = get_thread_index(sock);
@@ -567,7 +567,7 @@ int fire_close_event(int sock)
     return 0;
 }
 
-// 用于新socket线程不对应时，在工作线程转线程时使用
+// Hand a new socket off when it belongs to a different worker.
 int fire_trans_event(int sock)
 {
     int thread_index = get_thread_index(sock);
@@ -611,18 +611,18 @@ int close_socket_instance(int index, int sock)
     else
     {
         //close(sock);
-        add_delay_close(sock);   // 延迟关闭，避免太早复用事件错乱
+        add_delay_close(sock);   // Delay close to keep stale events from reaching a reused descriptor.
     }
     return 0;
 }
 
 void init_worker_threads()
 {
-    // 初始化epooll工作线程相关
+    // Initialize the epoll worker threads.
     unsigned int available_thread_count = std::thread::hardware_concurrency();
     thread_count = available_thread_count;
-    //thread_count *= 2;      // 2倍CPU核数的线程
-    thread_count = thread_count > 8 ? thread_count / 2 : thread_count;  // todo, 测试时所有程序在一台机器上，减少线程数
+    //thread_count *= 2;      // Use twice as many threads as CPU cores.
+    thread_count = thread_count > 8 ? thread_count / 2 : thread_count;  // TODO: Reduce the worker count for tests that run all programs on one machine.
 
     worker_flag_array = new int[thread_count];
     memset(worker_flag_array, 0, sizeof(int) * thread_count);
@@ -642,7 +642,7 @@ void init_worker_threads()
 
     epoll_fd = epoll_create(5);
 
-    // 创建管道
+    // Create the notification pipe.
     int ret;
     if ((ret = pipe(pipe_fds)) < 0)
     {
@@ -686,9 +686,9 @@ void epoll_worker(int index)
         }
         lfrp_print_info("%s %s,%d: epoll_worker worker thread %d with flag 0x%x\n", get_current_time_string(), __FUNCTION__, __LINE__, index, worker_flag_array[index]);
 
-        // 针对Cli在accept后FireTrans，在AddEpoll后FireRead，有顺序要求，如果不拷贝出来，在前一个EPOLLIN处理中会循环取了Read先做，再下一个循环做trans不对
-        // 所以当此循环只处理已收到的内容，且跟循环处理倒序拷贝，避免拷贝完trans队列后read队列前，同时写入一个trans和read，致使read被先执行了
-        // Close具有优先权，所有也比读写晚拷贝，跟trans优先一样
+        // The client queues a handoff after accept and a read after epoll registration. Processing live queues could run the read first.
+        // Take snapshots in reverse processing order. A handoff and read arriving between snapshots must never let the read run first.
+        // Close events also have priority, so snapshot them after the read and write queues.
         std::vector<int> pending_transfers;
         std::vector<int> pending_reads;
         std::vector<int> pending_writes;
@@ -711,7 +711,7 @@ void epoll_worker(int index)
         }
 
         if (worker_flag & EPOLLIN)
-        { // 加上条件，避免fire_read_event时先加入SockAry还没设置flag，进入此函数会清掉了SockAry，但实际由于没有flag并没执行，导致丢失事件
+        { // Check the flag before clearing the queue. fire_read_event may have enqueued a socket without setting the flag yet.
             pending_reads.insert(pending_reads.end(), receive_socket_queues[index].begin(), receive_socket_queues[index].end());
             receive_socket_queues[index].clear();
         }
@@ -729,7 +729,7 @@ void epoll_worker(int index)
         }
         lock.unlock();
 
-        // 收了第一组包后转过来，需要把第一组包处理完，可能包含数据包，在后续循环再处理EPOLLIN读新数据
+        // Process the first batch after the handoff. It may contain data packets. Handle new EPOLLIN data on a later iteration.
         if (worker_flag & lfrp_epoll_custom_trans_event)
         {
             for (size_t i = 0; i < pending_transfers.size(); i++)
@@ -742,16 +742,16 @@ void epoll_worker(int index)
             }
         }
 
-        // 收到读消息
-        if (worker_flag & EPOLLIN) // 这里可以不用锁判断，因为只有这个条件里面才会清除标志
+        // Handle read notifications.
+        if (worker_flag & EPOLLIN) // The flag can be checked without locking because only this branch clears it.
         {
             for (size_t i = 0; i < pending_reads.size(); i++)
             {
                 int sock = pending_reads[i];
-                // 新连接正在转对应线程处理，但一开始按照socketID对应的线程还收到触发了，不要收数据，直接转到对应线程
-                // 因为只会在socketID线程分配好，再次进入时不收数据，就不会影响ServiceNumber工作线程的接收顺序，即第一批包只在socketID线程收完，后续都换SN线程收
+                // A read notification can reach the original worker during handoff. Forward the notification to the assigned worker without reading.
+                // The original worker reads the first batch. The service-number worker handles all subsequent reads in order.
                 if (get_thread_index(sock) != index)
-                { // 直接中转读触发状态到SN对应线程，未读数据
+                { // Forward the read notification to the service-number worker without consuming data.
                     fire_read_event(sock);
                 }
                 else
@@ -778,15 +778,15 @@ void epoll_worker(int index)
                 int sock = pending_closes[i];
                 if (fn_bus_close_callback)
                 {
-                    // todo, socket复用读写问题不大，但是复用close就会导致新实例被关闭，这个关闭事件要带时间？需要上面带回调把读写中close_lfrp_socket的时候清除pending_closes中的？
-                    // 现在只能靠延迟关闭，至少不用走网络链路，时间还可控点
+                    // TODO: A stale close can close a new socket after descriptor reuse. Consider timestamping close events or clearing pending_closes from close_lfrp_socket.
+                    // Delayed close is the current workaround. Its timing is local and independent of the network.
                     lfrp_print_info("%s %s,%d: epoll_worker worker thread %d prepare to close socketID %d\n", get_current_time_string(), __FUNCTION__, __LINE__, index, sock);
                     fn_bus_close_callback(index, sock);
                 }
             }
         }
 
-        // 收到心跳事件
+        // Handle heartbeat notifications.
         if (worker_flag & lfrp_epoll_custom_heart_beat_event)
         {
             for (size_t i = 0; i < pending_heartbeats.size(); i++)
@@ -801,13 +801,13 @@ void epoll_worker(int index)
 int main_epoll(int epoll_fd, socket_handle& listening_socket)
 {
     /*
-    EPOLLIN ：表示对应的文件描述符可以读（包括对端socket_handle正常关闭）；
-    EPOLLOUT：表示对应的文件描述符可以写；
-    EPOLLPRI：表示对应的文件描述符有紧急的数据可读（这里应该表示有带外数据到来）；
-    EPOLLERR：表示对应的文件描述符发生错误；
-    EPOLLHUP：表示对应的文件描述符被挂断；很多系统检测不到，使用EPOLLIN，read返回0，删除掉事件，关闭close(fd);
-    EPOLLET： 将EPOLL设为边缘触发(Edge Triggered)模式，这是相对于水平触发(Level Triggered)来说的。
-    EPOLLONESHOT：只监听一次事件，当监听完这次事件之后，如果还需要继续监听这个socket的话，需要再次把这个socket加入到EPOLL队列里
+    EPOLLIN indicates the descriptor is readable, including when the peer has shut down cleanly.
+    EPOLLOUT indicates the descriptor is writable.
+    EPOLLPRI indicates urgent data, such as TCP out-of-band data.
+    EPOLLERR indicates an error on the descriptor.
+    EPOLLHUP indicates a hangup. A hangup can also surface as EOF from an EPOLLIN read. Remove the event and close the descriptor.
+    EPOLLET enables edge-triggered notifications instead of the default level-triggered behavior.
+    EPOLLONESHOT delivers one notification. Rearm the descriptor to receive further events.
     */
     /*lfrp_print_error("%s EPOLLIN %x, EPOLLOUT %x, EPOLLPRI %x, EPOLLERR %x, EPOLLRDHUP %x, EPOLLET %x, EPOLLONESHOT %x\n", \
         get_current_time_string(), EPOLLIN, EPOLLOUT, EPOLLPRI, EPOLLERR, EPOLLRDHUP, EPOLLET, EPOLLONESHOT);*/
@@ -892,7 +892,7 @@ bool epoll_move_send_packet(lfrp_socket* source_socket, lfrp_socket* destination
             lfrp_print_info("%s %s,%d: socketID %d trans pack from sockID %d to sockID %d type %d size %d seq %d\n", get_current_time_string(), __FUNCTION__, __LINE__, \
                 socket_id, source_socket->sock, destination_socket->sock, type_code, payload_packet_length, sequence);
 
-            // 如果源有多个数据包，一次转过去
+            // Forward multiple buffered packets in one pass.
             parse_packet_header(source_socket);
             if (source_socket->type_code >= packet_type_data_begin && source_socket->type_code <= packet_type_data_end)
             {
@@ -903,7 +903,7 @@ bool epoll_move_send_packet(lfrp_socket* source_socket, lfrp_socket* destination
                 //move_send_packet(source_socket, destination_socket); // nop
             }
             else if (source_socket->type_code == packet_type_heartbeat)
-            { // 中间如果有心跳包，取掉包进下一个循环
+            { // Consume any intervening heartbeat and continue.
                 drop_one_packet(source_socket);
                 parse_packet_header(source_socket);
                 //move_send_packet(source_socket, destination_socket); // nop
@@ -915,7 +915,7 @@ bool epoll_move_send_packet(lfrp_socket* source_socket, lfrp_socket* destination
 
 int get_next_sequence(int index, sequence_kind type_code, int socket_id)
 {
-    // 无效连接或者刚开始连接Seq都为0
+    // Invalid and newly established connections have sequence number zero.
     if (socket_id == invalid_socket)
     {
         return 0;
@@ -956,7 +956,7 @@ void remove_sequence_key(int index, int socket_id)
 
 
 /*
-*  connect相关，指的是Cli和Svr连接Tun部分的connect管理
+*  Connection management for client and server sockets connecting to the tunnel.
 */
 static std::vector<int> service_numbers;
 
@@ -1051,13 +1051,13 @@ void connect_worker(std::string host, int port)
                 else
                 {
                     lfrp_print_info("%s %s,%d: connect_worker connect SocketID %d ServiceNumber %d\n", get_current_time_string(), __FUNCTION__, __LINE__, socket_state->sock, socket_state->service_number);
-                    // 先把sock放到全局环境
+                    // Publish the socket in the global state first.
                     sock = socket_state->sock;
-                    add_sock_to_instance_map(sock, socket_state);    // 添加到实例，这里务必比server_write先完成
+                    add_sock_to_instance_map(sock, socket_state);    // Publish the socket state before the write callback can run.
                     set_service_number(sock, service_num);
-                    set_socket_by_service_number(service_num, sock);         // 设置SN到sock用于管理重连，这里务必比server_write先完成
+                    set_socket_by_service_number(service_num, sock);         // Register the service-to-socket mapping for reconnects before the write callback can run.
 
-                    // 实际连接
+                    // Start the connection.
                     int result = process_connect_socket(socket_state->sock, ip_addr, port);
                     result = epoll_post_connect_socket(epoll_fd, socket_state->sock, ip_addr, port, result);
                     if (result < 0)
@@ -1070,7 +1070,7 @@ void connect_worker(std::string host, int port)
                     }
                     else
                     {
-                        fire_trans_event(sock);                   // 等待可写后，避免可写先完成，这里发个事件
+                        fire_trans_event(sock);                   // Queue the handoff even if a write-ready notification arrives first.
                     }
                 }
             }
@@ -1115,7 +1115,7 @@ int add_delayed_reconnect(int service_num)
 int fire_delayed_reconnect()
 {
     unsigned int now_seconds = get_current_seconds();
-    // 找出超过5秒的重连
+    // Find reconnect requests that have been waiting for at least five seconds.
     std::unique_lock<std::mutex> lock(mtx_re_connect);
     std::map<int, unsigned int> map_tmp = map_service_num_to_time;
     for (std::map<int, unsigned int>::iterator iter = map_service_num_to_time.begin(); iter != map_service_num_to_time.end(); iter++)
@@ -1164,14 +1164,14 @@ int add_delay_close(int sock)
 int fire_delay_close()
 {
     unsigned int now_seconds = get_current_seconds();
-    // 找出超过3秒的关闭sock句柄
+    // Find sockets whose delayed close is due.
     std::vector<int> socket_queue;
     std::unique_lock<std::mutex> lock(mtx_delay_close);
     for (std::map<int, unsigned int>::iterator iter = map_close_sock_to_time.begin(); iter != map_close_sock_to_time.end(); iter++)
     {
-        // 延迟几秒即可，太长影响socket复用
-        // todo, 这个时间需要根据系统空闲度确定，如果太堵需要设置较高；
-        // 复用主要影响是老sock事件比如close影响新的导致关闭，可以通过事件加时间来区分，但目前通过延迟关闭也可以简单点
+        // Keep the delay short so descriptors can be reused promptly.
+        // TODO: Tune the delay for system load. A busy system may need a longer delay.
+        // Stale events can affect a reused descriptor. Event timestamps could distinguish them, but delayed close is simpler.
         if (now_seconds - iter->second >= lfrp_delay_close_second)
         {
             socket_queue.push_back(iter->first);
@@ -1188,7 +1188,7 @@ int fire_delay_close()
     }
     lock.unlock();
 
-    // 先主线程直接关闭，后续再考虑性能优化
+    // Close sockets on the main thread for now. Revisit this if it becomes a bottleneck.
     for (std::vector<int>::iterator iter = socket_queue.begin(); iter != socket_queue.end(); iter++)
     {
         lfrp_print_info("%s %s,%d: add delay close socketID %d at second %d\n", get_current_time_string(), __FUNCTION__, __LINE__, *iter, now_seconds);
@@ -1200,7 +1200,7 @@ int fire_delay_close()
 
 void init_timer(int epoll_fd)
 {
-    // 创建一个定时器文件描述符
+    // Create a timer file descriptor.
     //timer_fd = timerfd_create(CLOCK_REALTIME, 0);
     timer_fd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK);
     if (timer_fd < 0) {
@@ -1208,15 +1208,15 @@ void init_timer(int epoll_fd)
         exit(1);
     }
 
-    // 设置定时器的超时时间
+    // Set the timer expiration.
     struct itimerspec ts;
     ts.it_value.tv_sec = 1;
     ts.it_value.tv_nsec = 0;
-    ts.it_interval.tv_sec = 1; //时间间隔
+    ts.it_interval.tv_sec = 1; // Set the repeat interval.
     ts.it_interval.tv_nsec = 0;
     timerfd_settime(timer_fd, 0, &ts, NULL);
 
-    // 将定时器文件描述符加入到epoll监听列表中
+    // Register the timer descriptor with epoll.
     struct epoll_event ev;
     ev.events = EPOLLIN;
     ev.data.fd = timer_fd;
@@ -1246,7 +1246,7 @@ int send_service_heartbeat(int sock)
     int service_num = get_service_number(sock);
     int service_socket = get_socket_by_service_number(service_num);
     if (service_socket == sock)
-    { // 处理通道心跳
+    { // Send tunnel heartbeats.
         lfrp_socket* socket_ptr = get_sock_from_instance_map(sock);
         if (socket_ptr)
         {
@@ -1277,9 +1277,9 @@ void close_lfrp_socket(lfrp_socket* socket_state)
     set_service_number(socket_state->sock, -1);
     remove_sock_from_instance_map(socket_state->sock);
 
-    // todo, 关闭socket前需要清楚worker线程的待做buf，否则复用socket句柄会变成另外的消息，会触发误读写失败？
-    // 最主要问题是运行错线程导致锁失败，目前是靠事件处理前再判断一次线程是否正确，这个无法从逻辑上保证，可能检测后再加入其他线程了
-    add_delay_close(socket_state->sock);   // 延迟关闭，避免太早复用事件错乱
+    // TODO: Clear queued worker events before closing a descriptor so reuse cannot dispatch a stale read or write to another socket.
+    // A worker checks ownership before processing an event. A concurrent handoff after this check can still assign the socket elsewhere.
+    add_delay_close(socket_state->sock);   // Delay close to keep stale events from reaching a reused descriptor.
 
     socket_state->clear_buffer();
     socket_state->sock = invalid_socket;

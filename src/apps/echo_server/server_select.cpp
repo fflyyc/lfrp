@@ -13,13 +13,13 @@ namespace
 #define lfrp_default_port 10001
 #define lfrp_print_socket_error(e) fprintf(stderr,"\n[Server]%s 执行失败: %d\n",e,get_last_socket_error())
 #ifndef lfrp_default_backlog
-#define lfrp_default_backlog 128     // backlog太小会导致队列满而使得一些请求被丢弃
+#define lfrp_default_backlog 128     // A small backlog can fill up and drop incoming connection requests.
 #endif
 #define lfrp_max_io_pend 10
 
-int curr_size = 0; //当前的句柄数
+int curr_size = 0; // Number of active descriptors.
 #define lfrp_op_read 0x10
-#define lfrp_op_write 0x20//定义结构体用于储存通信信息
+#define lfrp_op_write 0x20// Operation code for write readiness.
 
 #define lfrp_max_send_size   512
 #define lfrp_buffer_size     lfrp_max_send_size+1
@@ -71,14 +71,14 @@ int main_select(int port)
         lfrp_print_socket_error("listen()");
         close_native_socket(listening_socket);
     }
-    printf("[Server]监听 %s:%d\n", lfrp_ip, port);    //存放所有的socket，包括用于accept的socket。
+    printf("[Server]监听 %s:%d\n", lfrp_ip, port);    // Track all sockets, including the listener used by accept.
     echo_socket_entry sock_list[10];
-    echo_socket_entry client_socket_value[10];  // 访问服务的client
-    //将监听socket设为socklist第一个元素
-    curr_size = 0;    // 一个大循环，不断的接收客户端请求
+    echo_socket_entry client_socket_value[10];  // Clients connected to the echo service.
+    // Place the listener first in sock_list.
+    curr_size = 0;    // Start with no connected clients before entering the loop.
     while (true)
     {
-        //循环判断是否有请求需要处理
+        // Poll for events to process.
         fd_set read_fd_set, write_fd_set;
         while (true)
         {
@@ -88,16 +88,16 @@ int main_select(int port)
             socket_handle max_socket = listening_socket;
             for (int i = 0; i < curr_size; i++)
             {
-                //对需要send的客户端连接select
+                // Watch client sockets with pending data for write readiness.
                 if (sock_list[i].event_flags == lfrp_op_write)
                 {
                     FD_SET(sock_list[i].sock, &write_fd_set);
                 }
-                //对所有的客户端连接select
+                // Watch all client sockets for read readiness.
                 FD_SET(sock_list[i].sock, &read_fd_set);
                 max_socket = std::max<socket_handle>(max_socket, sock_list[i].sock);
             }
-            //这个操作会被阻塞
+            // Wait for socket readiness. This call can block.
             result = wait_select(max_socket, &read_fd_set, &write_fd_set, NULL, NULL);
             if (FD_ISSET(listening_socket, &read_fd_set))
             {
@@ -107,19 +107,19 @@ int main_select(int port)
                 printf("[Server]accept sockeID:%d\n", new_client_socket);
                 break;
             }
-            //其他socket可用了，判断哪些能读，哪些能写
+            // Check which sockets are ready for reading or writing.
             if (should_process_select_set(read_fd_set))
             {
                 for (int i = 0; i < curr_size; i++)
                 {
                     if (FD_ISSET(sock_list[i].sock, &read_fd_set))
                     {
-                        //开始recv
+                        // Read from the socket.
                         result = recv(sock_list[i].sock, sock_list[i].inline_buffer, lfrp_max_send_size, 0);
                         if (result == socket_error || result == 0)
                         {
                             close_native_socket(sock_list[i].sock);
-                            //移除sock_list
+                            // Remove the socket from sock_list.
                             for (int j = i; j < curr_size - 1; j++)
                             {
                                 sock_list[i].sock = sock_list[i + 1].sock;
@@ -144,13 +144,13 @@ int main_select(int port)
                     {
                         if (sock_list[i].event_flags == lfrp_op_write)
                         {
-                            //开始send
+                            // Send the response.
                             result = send(sock_list[i].sock, sock_list[i].inline_buffer, sock_list[i].buffer_length, lfrp_send_flags);
-                            //事实上，这里可能会有result小于buffer_length的情况
+                            // A send may write fewer bytes than buffer_length.
                             if (result == socket_error)
                             {
                                 close_native_socket(sock_list[i].sock);
-                                //移除sock_list
+                                // Remove the socket from sock_list.
                                 for (int j = i; j < curr_size - 1; j++)
                                 {
                                     sock_list[i].sock = sock_list[i + 1].sock;

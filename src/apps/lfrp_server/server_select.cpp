@@ -13,7 +13,7 @@ namespace
 {
 server_config active_config;
 
-// 业务服务连接失败，需要通知client侧清掉这条连接
+// Tell the client to close the connection when the upstream connection fails.
 void do_bus_socket_err(lfrp_socket* socket_state, lfrp_socket* tunnel_socket)
 {
     if (!tunnel_socket || tunnel_socket->sock == invalid_socket)
@@ -38,17 +38,17 @@ void handle_tunnel_packet(lfrp_socket* tunnel_socket, socket_map& map_business_s
         if (iter != map_business_svr.end())
         {
             lfrp_print_error("%s Svr %s,%d: Svr SocketID %d disconnect because the same sockeID send DataBeg\n", get_current_time_string(), __FUNCTION__, __LINE__, iter->second->sock);
-            // 相同Client侧SocketID还有业务连接，正常是客户端复用SocketID，而本服务未清除
+            // The visitor reused a socket ID that still has an upstream connection here.
             close_lfrp_socket(iter->second);
             delete iter->second;
             map_business_svr.erase(iter);
         }
 
-        // 新的Client连接过来，配套一条连到业务服务
+        // Open an upstream connection for the new visitor connection.
         if (connect_socket(socket_state->sock, active_config.server_host.c_str(), active_config.server_port) != 0)
         {
             printf("%s connect() Svr Failed: %d\n", get_current_time_string(), get_last_socket_error());
-            // 连接业务服务失败，需要通知client侧清掉这条连接
+            // Tell the client to close the connection when the upstream connection fails.
             do_bus_socket_err(socket_state, tunnel_socket);
             delete socket_state;
         }
@@ -57,22 +57,22 @@ void handle_tunnel_packet(lfrp_socket* tunnel_socket, socket_map& map_business_s
             map_business_svr.insert(std::make_pair(socket_state->socket_id, socket_state));
         }
 
-        // 取掉起始包
+        // Consume the start packet.
         drop_one_packet(tunnel_socket);
     }
     else if (tunnel_socket->type_code == packet_type_data_end)
-    { // 客户端断开
+    { // Handle a client disconnect.
         socket_map::iterator iter = map_business_svr.find(tunnel_socket->socket_id);
         if (iter != map_business_svr.end())
         {
             lfrp_print_error("%s Svr %s,%d: Svr SocketID %d disconnect because Cli send DataEnd\n", get_current_time_string(), __FUNCTION__, __LINE__, iter->second->sock);
-            // 客户侧断开，也要同时断开业务侧连接
+            // Close the corresponding upstream connection when the visitor disconnects.
             close_lfrp_socket(iter->second);
             delete iter->second;
             map_business_svr.erase(iter);
         }
 
-        // 取掉结束包
+        // Consume the end packet.
         drop_one_packet(tunnel_socket);
     }
     else if (tunnel_socket->type_code > packet_type_data_begin && tunnel_socket->type_code <= packet_type_data_end)
@@ -87,16 +87,16 @@ void handle_tunnel_packet(lfrp_socket* tunnel_socket, socket_map& map_business_s
         }
         else
         {
-            // todo, 如果服务侧关闭，或没连成功，这里会空转？
-            // 连接没成功没关系，能保证先收到连接包头已经建出来lfrp_socket；
-            // 但业务服务侧关闭后，客户端可能还是会发包过来，此时丢弃包，并报错
+            // TODO: Check whether an upstream disconnect or a failed connect can leave this path spinning.
+            // The start packet creates the socket state before data packets arrive, even while the upstream connect is pending.
+            // After the upstream connection closes, discard late visitor packets and report the error.
             lfrp_print_error("%s Svr %s,%d: Tun recv socketID %d Data, but can't find BusSvr\n", get_current_time_string(), __FUNCTION__, __LINE__, tunnel_socket->socket_id);
-            // 取掉无效连接的包避免空转
+            // Consume the packet for the invalid connection so the loop can advance.
             drop_one_packet(tunnel_socket);
         }
     }
     else if (tunnel_socket->type_code == packet_type_tunnel_end)
-    { // 客户端通道整个断开，清掉所有相关业务连接
+    { // Close every associated upstream connection when the client tunnel goes down.
         for (socket_map::iterator iter = map_business_svr.begin(); iter != map_business_svr.end(); iter++)
         {
             close_lfrp_socket(iter->second);
@@ -104,16 +104,16 @@ void handle_tunnel_packet(lfrp_socket* tunnel_socket, socket_map& map_business_s
         }
         map_business_svr.clear();
 
-        // 取掉结束包
+        // Consume the end packet.
         drop_one_packet(tunnel_socket);
     }
     else if (tunnel_socket->type_code == packet_type_heartbeat)
-    { // 心跳包
-        // 取掉包
+    { // Handle a heartbeat.
+        // Consume the packet.
         drop_one_packet(tunnel_socket);
     }
     else
-    { // 不认识的包
+    { // Handle an unknown packet type.
         lfrp_print_error("%s Svr %s,%d: receive illeage packe type %d size %d\n", get_current_time_string(), __FUNCTION__, __LINE__, tunnel_socket->type_code, tunnel_socket->packet_length);
         drop_one_packet(tunnel_socket);
     }
@@ -126,7 +126,7 @@ int read_tunnel_socket(lfrp_socket* tunnel_socket, socket_map& map_business_svr)
     {
         lfrp_print_error("%s Svr %s,%d: Tun SocketID %d disconnect because read err %d wsaerr %x\n", get_current_time_string(), __FUNCTION__, __LINE__, tunnel_socket->sock, result, get_last_socket_error());
         close_lfrp_socket(tunnel_socket);
-        // 通道关闭，所有业务服务连接清掉
+        // Close all upstream connections attached to the closed tunnel.
         for (socket_map::iterator iter = map_business_svr.begin(); iter != map_business_svr.end(); iter++)
         {
             lfrp_print_error("%s Svr %s,%d: Svr SocketID %d disconnect because tun socket disconnect\n", get_current_time_string(), __FUNCTION__, __LINE__, iter->second->sock);
@@ -256,7 +256,7 @@ int main_select()
     unsigned int last_heartbeat_seconds = get_current_seconds();
     while (true)
     {
-        //循环判断是否有请求需要处理
+        // Poll for events to process.
         fd_set read_fd_set, write_fd_set;
         while (true)
         {
@@ -284,13 +284,13 @@ int main_select()
             if (fds_set)
             {
                 timeval timeval_select = { 5, 0 };
-                //这个操作会被阻塞
+                // Wait for socket readiness. This call can block.
                 result = wait_select(max_socket, &read_fd_set, &write_fd_set, NULL, &timeval_select);
                 if (result == 0)
                 {
                     unsigned int now_seconds = get_current_seconds();
                     if (tunnel_endpoint.sock != invalid_socket && now_seconds - last_heartbeat_seconds > 10)
-                    { // 10秒心跳
+                    { // Send a heartbeat every ten seconds.
                         last_heartbeat_seconds = now_seconds;
                         send_buffer buf;
                         make_heartbeat_packet(buf);
@@ -299,7 +299,7 @@ int main_select()
                     }
                 }
 
-                //其他socket可用了，判断哪些能读，哪些能写
+                // Check which sockets are ready for reading or writing.
                 if (should_process_select_set(read_fd_set))
                 {
                     result = process_read(&tunnel_endpoint, map_svr, read_fd_set);
@@ -316,14 +316,14 @@ int main_select()
 
             //if (result == -1)
             {
-                // 没有业务，释放CPU
+                // Yield the CPU while idle.
                 if (!fds_set)
                 {
                     lfrp_sleep(1);
                 }
 
                 unsigned int now_seconds = get_current_seconds();
-                // 通道连接失败要重连
+                // Reconnect after a tunnel connection failure.
                 if (tunnel_endpoint.sock == invalid_socket && now_seconds - last_tunnel_seconds > 5)
                 {
                     lfrp_print_error("%s Cli %s,%d: connect_socket %s:%d\n", get_current_time_string(), __FUNCTION__, __LINE__, active_config.tunnel_host.c_str(), active_config.tunnel_port);
@@ -334,7 +334,7 @@ int main_select()
                     }
                     else
                     {
-                        tunnel_endpoint.clear_buffer();  //  bind在timewait时会进这里，但实际发不出去，等后面真连成功会有多个认证包
+                        tunnel_endpoint.clear_buffer();  //  A bind in TIME_WAIT can reach this path before any data is sent. Clear queued authentication packets before a later retry succeeds.
                         send_tun_login(&tunnel_endpoint);
                     }
                     last_tunnel_seconds = now_seconds;

@@ -49,35 +49,35 @@ void do_bus_socket_err(int index, lfrp_socket* socket_state, lfrp_socket* tunnel
 
 int get_client_service_number(lfrp_socket* socket_state)
 {
-    // 根据sock决定使用那个ServiceNumber，虽然通道使用VID，但这个是工作线程分配，不影响
+    // Use the socket descriptor to select the service number for worker assignment. The tunnel still uses the virtual ID.
     return service_for_client_socket(socket_state->sock);
 }
 int get_client_thread_index(lfrp_socket* socket_state)
 {
-    // 根据ServiceNumber决定ThreadIndex
+    // Select the worker by service number.
     return get_client_service_number(socket_state) % thread_count;
 }
-// 注意client_post_accept是主线程调用，尽量简单；另外这个需要比EpollAdd早，可以在所有消息之前处理事件
+// Keep client_post_accept lightweight because it runs on the main thread. Queue its handoff before registering the socket with epoll.
 int client_post_accept(lfrp_socket* socket_state)
 {
     if (socket_state == nullptr)
         return -1;
 
-    //socket_state->socket_id = socket_state->sock;             // 设置socket_id
+    //socket_state->socket_id = socket_state->sock;             // Assign the socket ID.
     socket_state->socket_id = next_client_virtual_id++;
     if (socket_state->socket_id == invalid_socket)
-    { // 0是默认值，不使用，循环到了重新分配
+    { // Zero is reserved. Skip it when the ID counter wraps.
         socket_state->socket_id = next_client_virtual_id++;
     }
     socket_state->service_number = get_client_service_number(socket_state);
-    // 因为这个比EpollAdd早，所以socket可用的Fire肯定比这个晚，在Trans里做预处理
+    // The handoff precedes epoll registration, so initialize the socket before any readiness notifications arrive.
     set_service_number(socket_state->sock, socket_state->service_number);
     lfrp_print_info("%s %s,%d: SocketID %d use VID %d ServiceNum %d\n", get_current_time_string(), __FUNCTION__, __LINE__, socket_state->sock, socket_state->socket_id, socket_state->service_number);
     fire_trans_event(socket_state->sock);
     return 0;
 }
 
-// 转换用于通道登录或客户端Accept后处理(Accept后处理早于所有socket实际事件)
+// The handoff handles tunnel authentication or client acceptance. It runs before any readiness notifications for an accepted socket.
 int client_trans(int index, int sock, lfrp_socket* socket_state)
 {
     if (socket_state == nullptr)
@@ -93,7 +93,7 @@ int client_trans(int index, int sock, lfrp_socket* socket_state)
     int service_num = get_service_number(sock);
     int service_socket = get_socket_by_service_number(service_num);
     if (service_socket == sock)
-    { // 处理通道连接
+    { // Handle a new tunnel connection.
         socket_state->event_flags |= lfrp_op_trans;
         if (socket_state->event_flags | lfrp_op_write)
         {
@@ -104,7 +104,7 @@ int client_trans(int index, int sock, lfrp_socket* socket_state)
         }
     }
     else
-    { // 处理PostAccept
+    { // Finish accepting the client connection.
         server_socket_maps[index].insert(std::make_pair(socket_state->socket_id, socket_state));
 
         int service_num = -1;
@@ -150,18 +150,18 @@ void close_service_connections(int index, int service_num, socket_map& connectio
 void handle_tunnel_packet(int index, lfrp_socket* tunnel_socket, socket_map& map_local_svr, int service_num)
 {
     if (tunnel_socket->type_code == packet_type_data_end)
-    { // 客户端断开
+    { // Handle a client disconnect.
         socket_map::iterator iter = map_local_svr.find(tunnel_socket->socket_id);
         if (iter != map_local_svr.end())
         {
             lfrp_print_error("%s Svr %s,%d: Svr SocketID %d disconnect because Cli send DataEnd\n", get_current_time_string(), __FUNCTION__, __LINE__, iter->second->sock);
-            // 服务侧断开，也要同时断开业务侧连接
+            // Close the local connection when the service-side connection closes.
             close_business_socket(index, iter->second);
             delete iter->second;
             map_local_svr.erase(iter);
         }
 
-        // 取掉结束包
+        // Consume the end packet.
         drop_one_packet(tunnel_socket);
     }
     else if (tunnel_socket->type_code > packet_type_data_begin && tunnel_socket->type_code <= packet_type_data_end)
@@ -173,7 +173,7 @@ void handle_tunnel_packet(int index, lfrp_socket* tunnel_socket, socket_map& map
             if (socket_state->sock != invalid_socket)
             {
                 lfrp_print_info("%s Cli %s,%d: Tun send pack to Server\n", get_current_time_string(), __FUNCTION__, __LINE__);
-                if (epoll_move_send_packet(tunnel_socket, socket_state)) // Epoll复用Tun，收到的每个包tunnel_socket->socket_id可能变
+                if (epoll_move_send_packet(tunnel_socket, socket_state)) // The epoll tunnel multiplexes connections, so the socket ID can change with each packet.
                 {
                     //socket_state->Op = lfrp_op_write;
                     fire_write_event(socket_state->sock);
@@ -182,7 +182,7 @@ void handle_tunnel_packet(int index, lfrp_socket* tunnel_socket, socket_map& map
         }
         else
         {
-            // 客户侧连接失败，需要通知服务侧清掉这条连接，此时SocketID用包里的，seq为0
+            // Tell the service to close the failed client connection. Use the packet's socket ID and sequence number zero.
             //do_bus_socket_err(index, socket_state, tunnel_socket);
             if (tunnel_socket->sock != invalid_socket)
             {
@@ -194,24 +194,24 @@ void handle_tunnel_packet(int index, lfrp_socket* tunnel_socket, socket_map& map
                 fire_write_event(tunnel_socket->sock);
             }
 
-            // 没有对应端，取掉包
+            // Consume the packet because there is no matching connection.
             drop_one_packet(tunnel_socket);
         }
     }
     else if (tunnel_socket->type_code == packet_type_tunnel_end)
-    { // 服务端通道整个断开，清掉所有相关业务连接；其实server异常了，也会同步关闭vistor，不会收到这条
+    { // Close all associated connections when the server tunnel goes down. On a server failure, the tunnel already closes the visitor, so this message may never arrive.
         close_service_connections(index, service_num, map_local_svr);
 
-        // 取掉结束包
+        // Consume the end packet.
         drop_one_packet(tunnel_socket);
     }
     else if (tunnel_socket->type_code == packet_type_heartbeat)
-    { // 心跳包
-        // 取掉包
+    { // Handle a heartbeat.
+        // Consume the packet.
         drop_one_packet(tunnel_socket);
     }
     else
-    { // 不认识的包
+    { // Handle an unknown packet type.
         lfrp_print_error("%s Svr %s,%d: receive illeage packe type %d size %d\n", get_current_time_string(), __FUNCTION__, __LINE__, tunnel_socket->type_code, tunnel_socket->packet_length);
         drop_one_packet(tunnel_socket);
     }
@@ -230,11 +230,11 @@ void read_tunnel_socket(int index, lfrp_socket* tunnel_socket, int service_num, 
         close_lfrp_socket(tunnel_socket);
         delete tunnel_socket;
         set_socket_by_service_number(service_num, invalid_socket);
-        // 通道关闭，所有客户侧连接清掉
+        // Close all client connections attached to the closed tunnel.
         close_service_connections(index, service_num, map_local_svr);
 
-        // 发送通道重连通知
-        fire_connect_event(service_num);  // 通道临时问题，需要马上重连，重连失败的才延迟
+        // Request a tunnel reconnect.
+        fire_connect_event(service_num);  // Retry a lost tunnel immediately. Apply a delay to subsequent attempts if the first retry fails.
         //add_delayed_reconnect(service_num);
         return;
     }
@@ -346,22 +346,22 @@ int client_close(int index, int sock)
     int service_num = get_service_number(sock);
     int service_socket = get_socket_by_service_number(service_num);
     if (service_socket == sock)
-    { // 处理通道断开，需要重连
+    { // Reconnect the tunnel after a disconnect.
         close_lfrp_socket(socket_state);
         delete socket_state;
         set_socket_by_service_number(service_num, invalid_socket);
 
-        // 通道关闭，所有客户侧连接清掉
+        // Close all client connections attached to the closed tunnel.
         close_service_connections(index, service_num, map_svr);
 
-        // 发送通道重连通知
+        // Request a tunnel reconnect.
         //fire_connect_event(service_num);
         add_delayed_reconnect(service_num);
     }
     else
-    { // 业务连接断开通知业务侧
+    { // Notify the service that the local connection closed.
         //lfrp_print_error("%s Cli %s,%d: Svr SocketID %d disconnect because send err %x wsaerr %x\n", get_current_time_string(), __FUNCTION__, __LINE__, socket_state->sock, result, get_last_socket_error());
-        // 客户侧连接失败，需要通知服务侧清掉这条连接
+        // Tell the service to close the failed client connection.
         lfrp_socket* tunnel_socket = get_sock_from_instance_map(service_socket);
         if (tunnel_socket)
         {
@@ -407,15 +407,15 @@ int run_client(const client_config& config)
     configure_service_numbers(config.service_ranges);
     last_heartbeat_seconds = get_current_seconds();
     init_log("./lfrp_client.txt");
-    // 初始化epooll工作线程相关
+    // Initialize the epoll worker threads.
     set_bus_worker_callbacks(client_read, client_write, client_close, client_trans, client_post_accept, client_timer);
     init_worker_threads();
     server_socket_maps = new socket_map[thread_count];
 
-    // 负责所有ServiceNumber连接和重连通道
+    // Manage tunnel connections and reconnects for all service numbers.
     std::thread(connect_worker, config.tunnel_host, config.tunnel_port).detach();
 
-    // 监听端口
+    // Listen for local connections.
     socket_handle listening_socket = invalid_socket;
     result = epoll_listen_socket(epoll_fd, listening_socket, config.server_host.c_str(), config.server_port);
     if (result != 0)

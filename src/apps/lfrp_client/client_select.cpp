@@ -14,7 +14,7 @@ namespace
 {
 client_config active_config;
 
-// 客户侧连接失败，需要通知服务侧清掉这条连接
+// Tell the service to close the failed client connection.
 void do_bus_socket_err(lfrp_socket* socket_state, lfrp_socket* tunnel_socket)
 {
     if (!tunnel_socket || tunnel_socket->sock == invalid_socket)
@@ -32,18 +32,18 @@ void do_bus_socket_err(lfrp_socket* socket_state, lfrp_socket* tunnel_socket)
 void handle_tunnel_packet(lfrp_socket* tunnel_socket, socket_map& map_local_svr)
 {
     if (tunnel_socket->type_code == packet_type_data_end)
-    { // 客户端断开
+    { // Handle a client disconnect.
         socket_map::iterator iter = map_local_svr.find(tunnel_socket->socket_id);
         if (iter != map_local_svr.end())
         {
             lfrp_print_error("%s Svr %s,%d: Svr SocketID %d disconnect because Cli send DataEnd\n", get_current_time_string(), __FUNCTION__, __LINE__, iter->second->sock);
-            // 服务侧断开，也要同时断开业务侧连接
+            // Close the local connection when the service-side connection closes.
             close_lfrp_socket(iter->second);
             delete iter->second;
             map_local_svr.erase(iter);
         }
 
-        // 取掉结束包
+        // Consume the end packet.
         drop_one_packet(tunnel_socket);
     }
     else if (tunnel_socket->type_code > packet_type_data_begin && tunnel_socket->type_code <= packet_type_data_end)
@@ -63,7 +63,7 @@ void handle_tunnel_packet(lfrp_socket* tunnel_socket, socket_map& map_local_svr)
         }
         else
         {
-            // 客户侧连接失败，需要通知服务侧清掉这条连接，此时SocketID用包里的，seq为0
+            // Tell the service to close the failed client connection. Use the packet's socket ID and sequence number zero.
             //do_bus_socket_err(socket_state, tunnel_socket);
             if (tunnel_socket->sock != invalid_socket)
             {
@@ -73,12 +73,12 @@ void handle_tunnel_packet(lfrp_socket* tunnel_socket, socket_map& map_local_svr)
                 tunnel_socket->event_flags = lfrp_op_write;
             }
 
-            // 没有对应端，取掉包
+            // Consume the packet because there is no matching connection.
             drop_one_packet(tunnel_socket);
         }
     }
     else if (tunnel_socket->type_code == packet_type_tunnel_end)
-    { // 服务端通道整个断开，清掉所有相关业务连接；其实server异常了，也会同步关闭vistor，不会收到这条
+    { // Close all associated connections when the server tunnel goes down. On a server failure, the tunnel already closes the visitor, so this message may never arrive.
         for (socket_map::iterator iter = map_local_svr.begin(); iter != map_local_svr.end(); iter++)
         {
             close_lfrp_socket(iter->second);
@@ -86,16 +86,16 @@ void handle_tunnel_packet(lfrp_socket* tunnel_socket, socket_map& map_local_svr)
         }
         map_local_svr.clear();
 
-        // 取掉结束包
+        // Consume the end packet.
         drop_one_packet(tunnel_socket);
     }
     else if (tunnel_socket->type_code == packet_type_heartbeat)
-    { // 心跳包
-        // 取掉包
+    { // Handle a heartbeat.
+        // Consume the packet.
         drop_one_packet(tunnel_socket);
     }
     else
-    { // 不认识的包
+    { // Handle an unknown packet type.
         lfrp_print_error("%s Svr %s,%d: receive illeage packe type %d size %d\n", get_current_time_string(), __FUNCTION__, __LINE__, tunnel_socket->type_code, tunnel_socket->packet_length);
         drop_one_packet(tunnel_socket);
     }
@@ -108,7 +108,7 @@ int read_tunnel_socket(lfrp_socket* tunnel_socket, socket_map& map_local_svr)
     {
         lfrp_print_error("%s Cli %s,%d: Tun SocketID %d disconnect because read err %d wsaerr %x\n", get_current_time_string(), __FUNCTION__, __LINE__, tunnel_socket->sock, result, get_last_socket_error());
         close_lfrp_socket(tunnel_socket);
-        // 通道关闭，所有客户侧连接清掉
+        // Close all client connections attached to the closed tunnel.
         for (socket_map::iterator iter = map_local_svr.begin(); iter != map_local_svr.end(); iter++)
         {
             lfrp_print_error("%s Svr %s,%d: Svr SocketID %d disconnect because tun socket disconnect\n", get_current_time_string(), __FUNCTION__, __LINE__, iter->second->sock);
@@ -231,7 +231,7 @@ int main_select(socket_handle& listening_socket)
 {
     int result = 0;
     lfrp_socket tunnel_endpoint;
-    socket_map map_svr;    // 业务服务代理连接
+    socket_map map_svr;    // Connections forwarded to the upstream service.
 
     if (connect_socket(tunnel_endpoint.sock, active_config.tunnel_host.c_str(), active_config.tunnel_port) != 0)
     {
@@ -249,7 +249,7 @@ int main_select(socket_handle& listening_socket)
     listen_socket_handle.sock = listening_socket;
     while (true)
     {
-        //循环判断是否有请求需要处理
+        // Poll for events to process.
         fd_set read_fd_set, write_fd_set;
         while (true)
         {
@@ -278,13 +278,13 @@ int main_select(socket_handle& listening_socket)
             if (fds_set)
             {
                 timeval timeval_select = { 5, 0 };
-                //这个操作会被阻塞
+                // Wait for socket readiness. This call can block.
                 result = wait_select(max_socket, &read_fd_set, &write_fd_set, NULL, &timeval_select);
                 if (result == 0)
                 {
                     unsigned int now_seconds = get_current_seconds();
                     if (tunnel_endpoint.sock != invalid_socket && now_seconds - last_heartbeat_seconds > 10)
-                    { // 10秒心跳
+                    { // Send a heartbeat every ten seconds.
                         last_heartbeat_seconds = now_seconds;
                         send_buffer buf;
                         make_heartbeat_packet(buf);
@@ -295,7 +295,7 @@ int main_select(socket_handle& listening_socket)
 
                 if (FD_ISSET(listening_socket, &read_fd_set))
                 {
-                    //socket可用了，这时accept一定会立刻返回成功或失败 这里需要处理最大连接数
+                    // The listener is ready, so accept returns immediately. Enforce the connection limit here.
                     socket_handle new_client_socket = accept(listening_socket, NULL, NULL);
                     if (new_client_socket != invalid_socket)
                     {
@@ -316,7 +316,7 @@ int main_select(socket_handle& listening_socket)
                     //break;
                 }
 
-                //其他socket可用了，判断哪些能读，哪些能写
+                // Check which sockets are ready for reading or writing.
                 if (should_process_select_set(read_fd_set))
                 {
                     result = process_read(&tunnel_endpoint, map_svr, read_fd_set);
@@ -333,14 +333,14 @@ int main_select(socket_handle& listening_socket)
 
             //if (result == -1)
             {
-                // 没有业务，释放CPU
+                // Yield the CPU while idle.
                 if (!fds_set)
                 {
                     lfrp_sleep(1);
                 }
 
                 unsigned int now_seconds = get_current_seconds();
-                // 通道连接失败要重连，但需要有间隔
+                // Space out tunnel reconnect attempts after a connection failure.
                 if (tunnel_endpoint.sock == invalid_socket && now_seconds - last_tunnel_seconds > 5)
                 {
                     lfrp_print_error("%s Cli %s,%d: connect_socket %s:%d\n", get_current_time_string(), __FUNCTION__, __LINE__, active_config.tunnel_host.c_str(), active_config.tunnel_port);
@@ -352,7 +352,7 @@ int main_select(socket_handle& listening_socket)
                     }
                     else
                     {
-                        tunnel_endpoint.clear_buffer();  //  bind在timewait时会进这里，但实际发不出去，等后面真连成功会有多个认证包
+                        tunnel_endpoint.clear_buffer();  //  A bind in TIME_WAIT can reach this path before any data is sent. Clear queued authentication packets before a later retry succeeds.
                         send_tun_login(&tunnel_endpoint);
                     }
                     last_tunnel_seconds = now_seconds;
@@ -369,7 +369,7 @@ int run_client(const client_config& config)
 {
     active_config = config;
     int result = 0;
-    // 监听端口
+    // Listen for local connections.
     socket_handle listening_socket = invalid_socket;
     result = listen_socket(listening_socket, config.server_host.c_str(), config.server_port);
     if (result != 0)

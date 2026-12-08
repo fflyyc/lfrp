@@ -4,20 +4,20 @@
 
 #include "core/logging.h"
 
-// 配置断开事件EPOLLRDHUP，配置EPOLLONESHOT避免多触发
+// Use EPOLLRDHUP for peer disconnects and EPOLLONESHOT to prevent repeated notifications.
 #define lfrp_default_epoll_stat  (EPOLLIN | EPOLLOUT | EPOLLERR | EPOLLRDHUP | EPOLLET /*| EPOLLONESHOT*/)
-#define lfrp_listen_epoll_stat (EPOLLIN /*| EPOLLOUT | EPOLLERR | EPOLLRDHUP | EPOLLET | EPOLLONESHOT*/)     // Listen入股边缘触发，一次有多条就一个事件accept会丢失剩余
+#define lfrp_listen_epoll_stat (EPOLLIN /*| EPOLLOUT | EPOLLERR | EPOLLRDHUP | EPOLLET | EPOLLONESHOT*/)     // Use level-triggered listen events. With edge-triggered events, accepting one connection can leave others pending without another notification.
 // EPOLLIN 1, EPOLLOUT 4, EPOLLPRI 2, EPOLLERR 8, EPOLLRDHUP 2000, EPOLLET 80000000, EPOLLONESHOT 40000000
-#define lfrp_epoll_custom_trans_event    (EPOLLERR << 2)     // 仅用于自定义中转到工作线程使用
-#define lfrp_epoll_custom_heart_beat_event (EPOLLERR << 4)   // 仅用于自定义中转到工作线程使用
-#define lfrp_max_file_number     100*1024  // 进程最大文件数
-#define lfrp_max_epoll_event     20000  // EPOLL事件数
+#define lfrp_epoll_custom_trans_event    (EPOLLERR << 2)     // Custom handoff event for worker threads.
+#define lfrp_epoll_custom_heart_beat_event (EPOLLERR << 4)   // Custom heartbeat event for worker threads.
+#define lfrp_max_file_number     100*1024  // Maximum number of open files per process.
+#define lfrp_max_epoll_event     20000  // Maximum number of epoll events.
 
-#define lfrp_op_trans 0x80	//定义结构体用于储存通信信息
+#define lfrp_op_trans 0x80	// Operation code for transferring socket information.
 
-#define lfrp_delay_close_second      5   // 延迟关闭socket避免快速复用影响业务
+#define lfrp_delay_close_second      5   // Delay socket close to keep immediate descriptor reuse from affecting active work.
 
-#define lfrp_default_epoll_service_num   16  // 在阿里云海外服务做lfrp_tunnel时，会有明显的丢包，导致整个ServiceNum通道重连，分多点减少影响
+#define lfrp_default_epoll_service_num   16  // Packet loss observed on overseas Alibaba Cloud tunnel hosts caused entire service tunnels to reconnect. Spread connections across more service numbers to limit the impact.
 
 #include "io/sequence_state.h"
 #include "io/socket_state.h"
@@ -32,8 +32,8 @@ extern int epoll_fd;
 extern int thread_count;
 bool epoll_stop_requested();
 void request_epoll_stop();
-typedef std::shared_lock<std::shared_mutex> read_lock; // 读锁
-typedef std::lock_guard<std::shared_mutex> write_lock; // 写锁
+typedef std::shared_lock<std::shared_mutex> read_lock; // Shared read lock.
+typedef std::lock_guard<std::shared_mutex> write_lock; // Exclusive write lock.
 
 typedef int (*fn_read)(int index, int sock, char* buffer_ptr, int count);
 typedef int (*fn_close)(int index, int sock);
@@ -68,17 +68,17 @@ int get_thread_index_by_num(int number);
 int get_thread_index(int sock);
 int get_service_number(int sock);
 void set_service_number(int sock, int service_num);
-int get_socket_by_service_number(int service_num);				// Cli和Svr的ServiceNumber分别对应一个sock
-void set_socket_by_service_number(int service_num, int sock);	// Cli和Svr的ServiceNumber分别对应一个sock
-std::vector<int> get_active_service_sockets();             // 获取所有SN的Sock，用于比如发送心跳
-int fire_read_event(int sock);					// 读事件
-int fire_write_event(int sock);					// 写事件
-int fire_close_event(int sock);					// 异常关闭事件
-int fire_trans_event(int sock);					// 转换事件，都是socket刚连接好后，或者刚收到第一组包时需要转到对应线程处理
-int fire_heartbeat_event(int sock);                    // 发送心跳事件
+int get_socket_by_service_number(int service_num);				// Each client and server service number maps to its own socket.
+void set_socket_by_service_number(int service_num, int sock);	// Each client and server service number maps to its own socket.
+std::vector<int> get_active_service_sockets();             // Get active service sockets for operations such as sending heartbeats.
+int fire_read_event(int sock);					// Queue a read event.
+int fire_write_event(int sock);					// Queue a write event.
+int fire_close_event(int sock);					// Queue an abnormal close event.
+int fire_trans_event(int sock);					// Hand off a newly connected socket or one that has just received its first batch of packets.
+int fire_heartbeat_event(int sock);                    // Queue a heartbeat event.
 int close_socket_instance(int index, int sock);
 void close_business_socket(int index, lfrp_socket* socket_state);
-int add_delay_close(int sock);                    // 延迟几秒关闭，避免socket快速复用，而部分内存没及时清掉
+int add_delay_close(int sock);                    // Delay close so the descriptor cannot be reused while old state is still being cleaned up.
 int fire_delay_close();
 void set_bus_worker_callbacks(fn_bus_read fn_read, fn_bus_write fn_write, fn_bus_close fn_close, fn_bus_trans fn_trans, fn_bus_post_accept fn_post_accept, fn_bus_timer fn_timer);
 void init_worker_threads();
@@ -94,22 +94,22 @@ int get_next_sequence(int index, sequence_kind type_code, int socket_id);
 void remove_sequence_key(int index, int socket_id);
 
 /*
-*  connect相关，指的是Cli和Svr连接Tun部分的connect管理
+*  Connection management for client and server sockets connecting to the tunnel.
 */
 #define lfrp_make_socket_map_key(x,y) (((int64_t)x << 32) + y)
 int service_for_client_socket(int sock);
 void connect_worker(std::string host, int port);
 int fire_connect_event(int service_num);
-int add_delayed_reconnect(int service_num);         // 添加延迟连接
-int fire_delayed_reconnect();                       // 发送延迟连接
+int add_delayed_reconnect(int service_num);         // Schedule a delayed reconnect.
+int fire_delayed_reconnect();                       // Dispatch due reconnects.
 
-// 定时器相关
+// Timer handling.
 void init_timer(int epoll_fd);
-int common_timer();                // 处理延迟重连、sock句柄延迟关闭
+int common_timer();                // Process delayed reconnects and socket closes.
 
 int send_service_heartbeat(int sock);
 
-// pipe相关
+// Worker notification pipe.
 #define lfrp_pipe_op_add_epoll   1
 #define lfrp_pipe_op_del_epoll   2
 struct epoll_pipe_data

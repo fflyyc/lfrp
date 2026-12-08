@@ -31,7 +31,7 @@ void lfrp_socket::init_member()
     buffer_capacity = 0;
     memset(inline_buffer, 0, lfrp_elem_buffer_size);
 
-    // 除了析构，只有Tun会clear_buffer，没必要清除时间
+    // Apart from destruction, only tunnel sockets call clear_buffer. Keep their timestamps.
     //created_at_seconds = get_current_milliseconds();
 
     wire_buffer_ptr = nullptr;

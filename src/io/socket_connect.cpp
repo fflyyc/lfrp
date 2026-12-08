@@ -5,7 +5,7 @@ constexpr int lfrp_default_backlog = 10240;
 
 int pre_connect_socket(socket_handle& connecting_socket, const char* ip_address, int port)
 {
-    //创建套接字
+    // Create the socket.
     connecting_socket = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (connecting_socket == invalid_socket)
     {
@@ -21,7 +21,7 @@ int pre_connect_socket(socket_handle& connecting_socket, const char* ip_address,
         lfrp_print_error("%s %s,%d: connect socket %s:%d setopt RecvTimeout %d error\n", get_current_time_string(), __FUNCTION__, __LINE__, ip_address, port, socket_timeout_seconds);
     }
 
-    // 设置TCP的NoDelay，避免小包延迟
+    // Enable TCP_NODELAY to avoid delaying small packets.
     int enable = 1;
     if (setsockopt(connecting_socket, IPPROTO_TCP, TCP_NODELAY, (char*)&enable, sizeof(enable)) == socket_error)
     {
@@ -37,7 +37,7 @@ int process_connect_socket(socket_handle& connecting_socket, const char* ip_addr
     addr_srv.sin_family = AF_INET;
     addr_srv.sin_port = htons(port);
 
-    /* 非阻塞式连接 */
+    /* Use a nonblocking connection. */
     int operation_result = set_socket_blocking(connecting_socket, false);
     if (operation_result != socket_no_error)
     {
@@ -56,7 +56,7 @@ int listen_socket(socket_handle& listening_socket, const char* ip_address, int p
 
     client_service.sin_family = AF_INET;
     //client_service.sin_addr.s_addr = inet_addr(ip_address);
-    client_service.sin_addr.s_addr = htonl(INADDR_ANY);  // 通道服务不限制
+    client_service.sin_addr.s_addr = htonl(INADDR_ANY);  // Allow the tunnel service to bind to any local address.
     client_service.sin_port = htons(port);
     if (invalid_socket ==
         (listening_socket = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP))
@@ -66,7 +66,7 @@ int listen_socket(socket_handle& listening_socket, const char* ip_address, int p
         return -1;
     }
 
-    // 端口释放后立即就可以被再次使用。
+    // Allow the port to be reused immediately after it is released.
     int opt = 1;
     setsockopt(listening_socket, SOL_SOCKET, SO_REUSEADDR, (char*)&opt, sizeof(opt));
 

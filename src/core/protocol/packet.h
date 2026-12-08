@@ -13,14 +13,14 @@ constexpr int lfrp_pack_size_header_max = 20;
 
 enum packet_type
 {
-    packet_type_auth_server = 1,  // 服务登录
-    packet_type_auth_visitor,      // 访问者登录
-    packet_type_heartbeat,       // 心跳
-    packet_type_data_begin = 100,   // 数据包类型开始，区间包格式:MaginNum,type,len,SocketID
-    packet_type_data,             // 数据包
-    packet_type_data_end = 999,   // 数据包类型结束，用于分段结束，也用于业务结束
-    packet_type_tunnel_begin = 1000,   // 通道之间的消息，不涉及业务
-    packet_type_tunnel_end = 1999,   // 通道之间的消息，不涉及业务；用于分段结束，也用于业务结束
+    packet_type_auth_server = 1,  // Service authentication.
+    packet_type_auth_visitor,      // Visitor authentication.
+    packet_type_heartbeat,       // Heartbeat.
+    packet_type_data_begin = 100,   // Start of the data packet range. Packets carry a magic number, type, length, and socket ID.
+    packet_type_data,             // Data packet.
+    packet_type_data_end = 999,   // End of the data packet range. Marks the end of a segment or business connection.
+    packet_type_tunnel_begin = 1000,   // Start of the range for tunnel control messages.
+    packet_type_tunnel_end = 1999,   // End of the tunnel control range. Marks the end of a segment or business connection.
     packet_type_unknown = 10000,
 };
 

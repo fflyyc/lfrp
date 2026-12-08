@@ -25,7 +25,7 @@ std::atomic<int> connect_count(0);
 std::atomic<int> close_count(0);
 struct timeval start_time_value;
 
-// 全局sock对实例的映射字典
+// Global map from socket descriptors to socket state.
 std::shared_mutex mtx_echo_sock_to_instance;
 std::map<int, lfrp_socket*> map_echo_sock_to_class;
 void echo_add_sock_to_instance_map(int sock, lfrp_socket* socket_state)
@@ -63,7 +63,7 @@ void report_echo_test()
     printf("%s %s,%d: test finish take %dms with %d correct in %d test count, TPC %f\n", get_current_time_string(), __FUNCTION__, __LINE__, elapsed_ms, successful_count, closed_count, count_per_second);
 #endif
 
-    // 打印失败内容：比如单机测试echo_server抢不到资源，来不及accept；
+    // Report failures. For example, a busy echo_server may fall behind on accept during a single-machine test.
     for (size_t i = 0; i < thread_count; i++)
     {
         for (socket_data_map::iterator iter = socket_data_maps[i].begin(); iter != socket_data_maps[i].end(); iter++)
@@ -91,7 +91,7 @@ int echo_client_close(int index, int sock)
 {
     lfrp_socket* socket_state = get_sock_from_instance_map(sock);
     if (!socket_state)
-    { // 已经关闭不再尝试发送
+    { // The socket is closed. Skip sending.
         return 0;
     }
 
@@ -139,9 +139,9 @@ int echo_client_read(int index, int sock, char* buffer_ptr, int count)
         lfrp_print_error("%s %s,%d: cant find SocketID %d \n", get_current_time_string(), __FUNCTION__, __LINE__, sock);
     }
 
-    // 比较完关闭socket
+    // Close the socket after comparing the response.
     //fire_close_event(sock);
-    echo_client_close(index, sock);     // Fire关闭会导致事件中间再write_fds数据
+    echo_client_close(index, sock);     // Close directly to prevent another write from running before a queued close event.
 
     return 0;
 }
@@ -149,13 +149,13 @@ int echo_client_read(int index, int sock, char* buffer_ptr, int count)
 int echo_client_write(int index, int sock)
 {
     if (socket_data_maps[index].find(sock) != socket_data_maps[index].end())
-    { // 发送过，不再发
+    { // The payload has already been sent.
         return 0;
     }
 
     lfrp_socket* socket_state = get_sock_from_instance_map(sock);
     if (!socket_state)
-    { // 已经关闭不再尝试发送
+    { // The socket is closed. Skip sending.
         return 0;
     }
 
@@ -179,7 +179,7 @@ int echo_client_write(int index, int sock)
             send_offset += result;
         }
         else if (result == socket_error && is_retryable_send_error(get_last_socket_error()))
-        { // 堵住就等下一个EPOLLOUT事件，清掉已经发送的数据
+        { // Discard bytes already sent and wait for the next EPOLLOUT if the socket would block.
             lfrp_print_error("%s %s,%d: send to Tun err size %d wsaerr %d\n", get_current_time_string(), __FUNCTION__, __LINE__, str.length(), get_last_socket_error());
             lfrp_sleep(1);
             //fire_write_event(sock);
@@ -206,7 +206,7 @@ void echo_connect_worker(int index, const char* ip_addr, int port)
             return;
         }
 
-        // 等待连接太多需要等一下
+        // Wait when too many connections are pending.
         if (connect_count - close_count > 100)
         {
             usleep(1 * 1000);
@@ -228,12 +228,12 @@ void echo_connect_worker(int index, const char* ip_addr, int port)
             else
             {
                 lfrp_print_info("%s %s,%d: echo_connect_worker connect SocketID %d \n", get_current_time_string(), __FUNCTION__, __LINE__, socket_state->sock);
-                // 先把sock放到全局环境
+                // Publish the socket in the global state first.
                 sock = socket_state->sock;
-                add_sock_to_instance_map(sock, socket_state);    // 添加实例，用于判断sock是否可用
+                add_sock_to_instance_map(sock, socket_state);    // Register the socket state so readiness handlers can find it.
                 echo_add_sock_to_instance_map(sock, socket_state);
 
-                // 实际连接
+                // Start the connection.
                 int result = process_connect_socket(socket_state->sock, ip_addr, port);
                 result = epoll_post_connect_socket(epoll_fd, socket_state->sock, ip_addr, port, result);
                 if (result < 0)
@@ -246,7 +246,7 @@ void echo_connect_worker(int index, const char* ip_addr, int port)
                 }
                 else
                 {
-                    //fire_trans_event(sock);                   // 等待可写后，避免可写先完成，这里发个事件
+                    //fire_trans_event(sock);                   // Queue the handoff even if a write-ready notification arrives first.
                 }
             }
         }
@@ -268,7 +268,7 @@ int echo_client_timer()
         int elapsed_ms = 1000 * (end_time_value.tv_sec - start_time_value.tv_sec) + (end_time_value.tv_usec - start_time_value.tv_usec) / 1000;
         int end_time = thread_count * lfrp_test_loop_count * 1000 / 2 / 4;
         end_time = end_time > 5 ? end_time / 2 : end_time;
-        if (elapsed_ms > 30 * 1000/*end_time*/)  // todo, 超过时间根据机器情况设置
+        if (elapsed_ms > 30 * 1000/*end_time*/)  // TODO: Tune the timeout for the machine running the test.
         {
             request_epoll_stop();
         }
@@ -278,12 +278,12 @@ int echo_client_timer()
 
 int main_echo_epoll(const std::string& ip, int port)
 {
-    // 初始化socket
+    // Initialize the socket runtime.
     epoll_init();
 
     init_log("./echo_client.txt");
 
-    // 初始化epooll工作线程相关
+    // Initialize the epoll worker threads.
     set_bus_worker_callbacks(echo_client_read, echo_client_write, echo_client_close, echo_client_trans, nullptr, echo_client_timer);
     init_worker_threads();
     socket_data_maps = new socket_data_map[thread_count];

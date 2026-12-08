@@ -7,12 +7,12 @@ void lfrp_set_fds(lfrp_socket* socket_state, fd_set& read_fd_set, fd_set& write_
 {
     if (socket_state != nullptr)
     {
-        //对需要send的客户端连接select
+        // Watch client sockets with pending data for write readiness.
         if (socket_state->event_flags == lfrp_op_write)
         {
             FD_SET(socket_state->sock, &write_fd_set);
         }
-        //对所有的客户端连接select
+        // Watch all client sockets for read readiness.
         FD_SET(socket_state->sock, &read_fd_set);
     }
 }

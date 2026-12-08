@@ -16,7 +16,7 @@ enum class tunnel_receive_stage
 int parse_packet_header(lfrp_socket* socket_state);
 char* get_socket_buffer(lfrp_socket* socket_state);
 void queue_wire_packet(lfrp_socket& socket_state, send_buffer& packet);
-int lfrp_recv(lfrp_socket* socket_state, record_type type_code);                          // 数据流接收封装，返回值小于0错误，等于0断开，大于0正常
+int lfrp_recv(lfrp_socket* socket_state, record_type type_code);                          // Receive stream data. A negative result means an error, zero means disconnect, and a positive result means success.
 int lfrp_tunnel_recv(lfrp_socket* socket_state, tunnel_receive_stage stage);
 int add_packet_recv_data(lfrp_socket* socket_state, char* data, int count);
 int add_tunnel_recv_data(lfrp_socket* socket_state, char* data, int count, tunnel_receive_stage stage);

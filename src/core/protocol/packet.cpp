@@ -32,7 +32,7 @@ int parse_packet_header(char* buffer_ptr, int buffered_length, int& type_code, i
         }
         else
         {
-            // 公网上会有网络扫描，类似Cookie: mstshash = Administr
+            // Public services may receive scanner traffic such as "Cookie: mstshash = Administr".
             return -110;
         }
     }

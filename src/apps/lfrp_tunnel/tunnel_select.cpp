@@ -12,8 +12,8 @@
 
 namespace
 {
-socket_pair_map map_socket_pair;   // 提供服务和访问者对
-socket_vector sockets;          // 刚建立连接，还未判断类型的临时socket
+socket_pair_map map_socket_pair;   // Pairs of service and visitor connections.
+socket_vector sockets;          // New sockets waiting for authentication.
 
 void delete_socket_pair_from_map(std::vector<int>& deleted_pairs, socket_pair_map& map_socket_pair)
 {
@@ -40,11 +40,11 @@ void read_active_pairs(socket_pair_map& map_socket_pair, fd_set& read_fd_set)
 {
     int result = 0;
     std::vector<int> deleted_pairs;
-    // 处理所有socket对的收数据
+    // Read from the paired sockets.
     for (socket_pair_iterator iter = map_socket_pair.begin(); iter != map_socket_pair.end(); iter++)
     {
         socket_pair& pair = iter->second;
-        // todo，从vector移上来只处理了头包，还没处理数据包
+        // TODO: Moving a socket out of the vector handles its first header only. Buffered data packets still need to be processed.
         bool server_has_packet = (pair.server_side->buffered_length >= pair.server_side->packet_length && pair.server_side->packet_length > 0);
         if (pair.server_side && FD_ISSET(pair.server_side->sock, &read_fd_set))
         {
@@ -52,7 +52,7 @@ void read_active_pairs(socket_pair_map& map_socket_pair, fd_set& read_fd_set)
             if (result <= 0)
             {
                 lfrp_print_error("%s Tun %s,%d: Server SocketID %d disconnect because read from Server err %d wsaerr %x\n", get_current_time_string(), __FUNCTION__, __LINE__, pair.server_side->sock, result, get_last_socket_error());
-                // ServerTun断开，成对关掉，不需要通知，Server和Vistor两端断开会清理
+                // Close both sockets when the server tunnel disconnects. Both endpoints clean up on disconnect.
                 deleted_pairs.push_back(iter->first);
                 close_server_socket(pair);
                 continue;
@@ -67,7 +67,7 @@ void read_active_pairs(socket_pair_map& map_socket_pair, fd_set& read_fd_set)
             }
         }
 
-        // todo，从vector移上来只处理了头包，还没处理数据包
+        // TODO: Moving a socket out of the vector handles its first header only. Buffered data packets still need to be processed.
         bool visitor_has_packet = (pair.server_side->buffered_length >= pair.server_side->packet_length && pair.server_side->packet_length > 0);
         if (pair.visitor_side && FD_ISSET(pair.visitor_side->sock, &read_fd_set))
         {
@@ -87,7 +87,7 @@ void read_active_pairs(socket_pair_map& map_socket_pair, fd_set& read_fd_set)
             }
         }
     }
-    // 删掉服务端断掉的
+    // Remove pairs with a disconnected server tunnel.
     delete_socket_pair_from_map(deleted_pairs, map_socket_pair);
 }
 
@@ -95,7 +95,7 @@ void read_pending_connections(socket_pair_map& map_socket_pair, fd_set& read_fd_
 {
     socket_vector deleted_sockets;
     socket_vector removed_sockets;
-    // 新建连接
+    // Handle newly accepted connections.
     for (int i = 0; i < sockets.size(); i++)
     {
         if (FD_ISSET(sockets[i]->sock, &read_fd_set))
@@ -105,14 +105,14 @@ void read_pending_connections(socket_pair_map& map_socket_pair, fd_set& read_fd_
             if (result <= 0)
             {
                 lfrp_print_error("%s Tun %s,%d: new SocketID %d disconnect because read from Server err %d wsaerr %x\n", get_current_time_string(), __FUNCTION__, __LINE__, socket_state->sock, result, get_last_socket_error());
-                // 新socket有问题，直接清除删掉
+                // Close and remove the failed socket.
                 close_lfrp_socket(socket_state);
                 deleted_sockets.push_back(socket_state);
                 removed_sockets.push_back(socket_state);
             }
             else
             {
-                // 包收完全了
+                // A complete packet has arrived.
                 if (socket_state->buffered_length >= socket_state->packet_length && socket_state->packet_length > 0 && socket_state->packet_length > 0)
                 {
                     lfrp_print_info("%s Tun %s,%d: new socket recv pack size %d\n", get_current_time_string(), __FUNCTION__, __LINE__, result);
@@ -121,7 +121,7 @@ void read_pending_connections(socket_pair_map& map_socket_pair, fd_set& read_fd_
                     {
                         socket_pair_iterator iter = map_socket_pair.find(socket_state->service_number);
                         if (iter != map_socket_pair.end())
-                        {  // 业务Number有在用，因为整对关掉，不需要通知，Server和Vistor两端断开会清理
+                        {  // The service number is already in use. Close the existing pair so both endpoints clean up on disconnect.
                             if (iter->second.server_side)
                             {
                                 close_lfrp_socket(iter->second.server_side);
@@ -141,7 +141,7 @@ void read_pending_connections(socket_pair_map& map_socket_pair, fd_set& read_fd_
                         pair.visitor_side = nullptr;
                         map_socket_pair.insert(std::make_pair(socket_state->service_number, pair));
 
-                        // 取掉认证包
+                        // Consume the authentication packet.
                         char* buffer_ptr = new char[socket_state->packet_length];
                         fetch_one_packet(socket_state, buffer_ptr);
                         delete[] buffer_ptr;
@@ -152,20 +152,20 @@ void read_pending_connections(socket_pair_map& map_socket_pair, fd_set& read_fd_
                         if (iter == map_socket_pair.end())
                         {
                             lfrp_print_error("%s Tun %s,%d: new SocketID %d disconnect because no server number find\n", get_current_time_string(), __FUNCTION__, __LINE__, socket_state->sock);
-                            // 没有服务，失败
+                            // Reject the visitor because no service is registered.
                             close_lfrp_socket(socket_state);
                             deleted_sockets.push_back(socket_state);
                         }
                         else if(iter->second.server_side)
                         {
                             if (iter->second.visitor_side)
-                            { // 删除之前的Vistor，并通知业务
+                            { // Remove the previous visitor and notify the service.
                                 lfrp_print_error("%s Tun %s,%d: Vistor SocketID %d disconnect because new Vistor connect\n", get_current_time_string(), __FUNCTION__, __LINE__, iter->second.visitor_side->sock);
                                 close_visitor_socket(iter->second);
                             }
                             iter->second.visitor_side = socket_state;
 
-                            // 取掉认证包
+                            // Consume the authentication packet.
                             char* buffer_ptr = new char[socket_state->packet_length];
                             fetch_one_packet(socket_state, buffer_ptr);
                             delete[] buffer_ptr;
@@ -174,19 +174,19 @@ void read_pending_connections(socket_pair_map& map_socket_pair, fd_set& read_fd_
                     else // if (socket_state->type_code == packet_type_data)
                     {
                         lfrp_print_error("%s Tun %s,%d: new SocketID %d disconnect because first pack type is not auth type\n", get_current_time_string(), __FUNCTION__, __LINE__, socket_state->sock);
-                        // 第一个包必须认证，否则断开
+                        // Close a connection if its first packet fails authentication.
                         close_lfrp_socket(socket_state);
                         deleted_sockets.push_back(socket_state);
                     }
 
-                    // 只要包收完全，必须移走
+                    // Consume the complete packet.
                     removed_sockets.push_back(socket_state);
                 }
             }
         }
     }
 
-    //移除有效的连接
+    // Remove authenticated connections from the pending list.
     for (int i = 0; i < removed_sockets.size(); i++)
     {
         if (removed_sockets[i])
@@ -202,7 +202,7 @@ void read_pending_connections(socket_pair_map& map_socket_pair, fd_set& read_fd_
         }
     }
 
-    //删掉无效的连接
+    // Close and remove invalid connections.
     for (int i = 0; i < deleted_sockets.size(); i++)
     {
         if (deleted_sockets[i])
@@ -256,19 +256,19 @@ void check_socket_timeout(socket_pair_map& map_socket_pair)
         if (pair.server_side && pair.server_side->sock != invalid_socket && now_seconds - pair.server_side->last_receive_seconds > 30)
         {
             lfrp_print_error("%s Tun %s,%d: Server SocketID %d disconnect because receive timeout %d\n", get_current_time_string(), __FUNCTION__, __LINE__, pair.server_side->sock, now_seconds - pair.server_side->last_receive_seconds);
-            // ServerTun断开，成对关掉，不需要通知，Server和Vistor两端断开会清理
+            // Close both sockets when the server tunnel disconnects. Both endpoints clean up on disconnect.
             deleted_pairs.push_back(iter->first);
             close_server_socket(pair);
         }
         else if (pair.visitor_side && pair.visitor_side->sock != invalid_socket && now_seconds - pair.visitor_side->last_receive_seconds > 30)
         {
             lfrp_print_error("%s Tun %s,%d: Vistor SocketID %d disconnect because receive timeout %d\n", get_current_time_string(), __FUNCTION__, __LINE__, pair.visitor_side->sock, now_seconds - pair.visitor_side->last_receive_seconds);
-            // 访问者关闭，发结束消息给Server
+            // Send an end message to the server when the visitor disconnects.
             close_visitor_socket(pair);
         }
     }
 
-    // 删掉服务端断掉的
+    // Remove pairs with a disconnected server tunnel.
     delete_socket_pair_from_map(deleted_pairs, map_socket_pair);
 }
 
@@ -280,7 +280,7 @@ int main_select(socket_handle& listening_socket)
     listen_socket_handle.sock = listening_socket;
     while (true)
     {
-        //循环判断是否有请求需要处理
+        // Poll for events to process.
         fd_set read_fd_set, write_fd_set;
         while (true)
         {
@@ -291,7 +291,7 @@ int main_select(socket_handle& listening_socket)
             for (socket_pair_iterator iter = map_socket_pair.begin(); iter != map_socket_pair.end(); iter++)
             {
                 socket_pair pair = iter->second;
-                // 每对socket都要置状态
+                // Set readiness flags for both sockets in each pair.
                 if (pair.server_side && pair.server_side->sock != invalid_socket)
                 {
                     lfrp_set_fds(pair.server_side, read_fd_set, write_fd_set);
@@ -311,7 +311,7 @@ int main_select(socket_handle& listening_socket)
                 {
                     unsigned int timestamp = get_current_seconds();
                     if (timestamp - sockets[i]->accepted_at_seconds > 10)
-                    { // 如果超过10秒还没发送包头，可能是非法连接，断开
+                    { // Close a connection that has sent no packet header within ten seconds.
                         deleted_sockets.push_back(sockets[i]);
                         close_lfrp_socket(sockets[i]);
                     }
@@ -337,17 +337,17 @@ int main_select(socket_handle& listening_socket)
             }
 
             timeval timeval_select = { 5, 0 };
-            //这个操作会被阻塞
+            // Wait for socket readiness. This call can block.
             result = wait_select(max_socket, &read_fd_set, &write_fd_set, NULL, &timeval_select);
             if (result == 0)
             {
-                // lfrp_server和lfrp_client都会发心跳，如果30秒还没数据，认为假连断开
+                // Both proxies send heartbeats. Close a connection if it has sent no data for 30 seconds.
                 check_socket_timeout(map_socket_pair);
             }
 
             if (FD_ISSET(listening_socket, &read_fd_set))
             {
-                //socket可用了，这时accept一定会立刻返回成功或失败 这里需要处理最大连接数
+                // The listener is ready, so accept returns immediately. Enforce the connection limit here.
                 socket_handle new_client_socket = accept(listening_socket, NULL, NULL);
                 if (new_client_socket != invalid_socket)
                 {
@@ -365,7 +365,7 @@ int main_select(socket_handle& listening_socket)
                     sockets.push_back(socket_state);
                 }
             }
-            //其他socket可用了，判断哪些能读，哪些能写
+            // Check which sockets are ready for reading or writing.
             if (should_process_select_set(read_fd_set))
             {
                 process_read(map_socket_pair, read_fd_set);
@@ -384,7 +384,7 @@ int main_select(socket_handle& listening_socket)
 int run_tunnel(const tunnel_config& config)
 {
     int result = 0;
-    // 监听端口
+    // Listen for tunnel connections.
     socket_handle listening_socket = invalid_socket;
     result = listen_socket(listening_socket, config.tunnel_bind_host.c_str(), config.port);
     if (result != 0)

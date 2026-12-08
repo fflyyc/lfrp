@@ -18,7 +18,7 @@ socket_data_map* socket_data_maps = nullptr;
 
 int echo_server_read(int index, int sock, char* buffer_ptr, int count)
 {
-    // Accept后同时可读写，也可以通过socket_data_maps转来模拟业务异步
+    // An accepted socket can read and write immediately. Routing through socket_data_maps can simulate asynchronous work.
     packet_buffer buf;
     buf.buffer_ptr = new char[count];
     memcpy(buf.buffer_ptr, buffer_ptr, count);
@@ -50,7 +50,7 @@ int echo_server_read(int index, int sock, char* buffer_ptr, int count)
             send_offset += result;
         }
         else if (result == socket_error && is_retryable_send_error(get_last_socket_error()))
-        { // 堵住就等下一个EPOLLOUT事件，清掉已经发送的数据
+        { // Discard bytes already sent and wait for the next EPOLLOUT if the socket would block.
             lfrp_print_error("%s %s,%d: send to Tun err size %d wsaerr WSAEWOULDBLOCK\n", get_current_time_string(), __FUNCTION__, __LINE__, count);
             lfrp_sleep(1);
         }
@@ -81,7 +81,7 @@ int echo_server_write(int index, int sock)
                     send_offset += result;
                 }
                 else if (result == socket_error && is_retryable_send_error(get_last_socket_error()))
-                { // 堵住就等下一个EPOLLOUT事件，清掉已经发送的数据
+                { // Discard bytes already sent and wait for the next EPOLLOUT if the socket would block.
                     lfrp_print_error("%s %s,%d: send to Tun err size %d wsaerr WSAEWOULDBLOCK\n", get_current_time_string(), __FUNCTION__, __LINE__, buf.byte_length);
                     lfrp_sleep(1);
                 }
@@ -125,17 +125,17 @@ int echo_server_timer()
 }
 int main_echo_epoll(int port)
 {
-    // 初始化socket
+    // Initialize the socket runtime.
     epoll_init();
 
     init_log("./echo_server.txt");
 
-    // 初始化epooll工作线程相关
+    // Initialize the epoll worker threads.
     set_bus_worker_callbacks(echo_server_read, echo_server_write, echo_server_close, nullptr, nullptr, echo_server_timer);
     init_worker_threads();
     socket_data_maps = new socket_data_map[thread_count];
 
-    // 监听端口
+    // Listen for echo connections.
     socket_handle listening_socket = invalid_socket;
     int result = epoll_listen_socket(epoll_fd, listening_socket, lfrp_ip, port);
     if (result != 0)

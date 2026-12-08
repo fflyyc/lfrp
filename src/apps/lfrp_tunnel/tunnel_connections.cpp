@@ -14,7 +14,7 @@ void close_server_socket(socket_pair& pair)
 
 void close_visitor_socket(socket_pair& pair)
 {
-    // 访问者关闭，发结束消息给Server
+    // Send an end message to the server when the visitor disconnects.
     send_buffer buf;
     make_tunnel_end_packet(buf);
     queue_wire_packet(*pair.server_side, buf);

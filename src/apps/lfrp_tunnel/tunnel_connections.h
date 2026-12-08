@@ -11,7 +11,7 @@ public:
     lfrp_socket* server_side;
     lfrp_socket* visitor_side;
 };
-typedef std::map<int, socket_pair> socket_pair_map;       // lfrp_tunnel服务根据nServerNumber管理socket对
+typedef std::map<int, socket_pair> socket_pair_map;       // The tunnel indexes socket pairs by service number.
 typedef socket_pair_map::iterator socket_pair_iterator;
 
 void close_server_socket(socket_pair& pair);
