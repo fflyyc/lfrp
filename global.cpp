@@ -10,15 +10,9 @@
 #include "global.h"
 #include "aes.h"
 #include "global_epoll.h"
-#ifndef _WIN32
-#include<sys/time.h>
-#include <stdarg.h>
-int get_last_socket_error() { return errno; }
-#endif
-
-#ifdef _WIN32
-#pragma comment(lib,"ws2_32.lib")
-#endif
+#include "io/select/select_native.h"
+#include <cstdarg>
+#include <ctime>
 
 lfrp_socket::lfrp_socket()
 {
@@ -699,11 +693,7 @@ void close_lfrp_socket(lfrp_socket* socket_state)
 #else
     if (socket_state->sock != invalid_socket)
     {
-#ifdef _WIN32
-        closesocket(socket_state->sock);
-#else
-        close(socket_state->sock);
-#endif
+        close_native_socket(socket_state->sock);
     }
 #endif
 
@@ -821,12 +811,7 @@ int get_last_packet_length_info(lfrp_socket* socket_state, int& buffered_length,
 
 int check_connected(socket_handle& connecting_socket)
 {
-#ifdef _WIN32
-    unsigned long mode = 0;
-    int operation_result = ioctlsocket(connecting_socket, FIONBIO, &mode);
-#else
-    int operation_result = fcntl(connecting_socket, F_SETFL, (fcntl(connecting_socket, F_GETFL, 0) & ~O_NONBLOCK));
-#endif
+    int operation_result = set_socket_blocking(connecting_socket, true);
     if (operation_result != socket_no_error)
     {
         lfrp_print_error("%s %s,%d: connect socket %s:%d ioctlsocket error %d\n", get_current_time_string(), __FUNCTION__, __LINE__, operation_result);
@@ -842,18 +827,14 @@ int check_connected(socket_handle& connecting_socket)
     FD_SET(connecting_socket, &write_fds);
     FD_SET(connecting_socket, &error_fds);
 
-    select(connecting_socket + 1, NULL, &write_fds, &error_fds, &timeval);
+    wait_select(connecting_socket, NULL, &write_fds, &error_fds, &timeval);
     if (FD_ISSET(connecting_socket, &write_fds))
     {
         return 0;
     }
     else
     {
-#ifdef _WIN32
-        closesocket(connecting_socket);
-#else
-        close(connecting_socket);
-#endif
+        close_native_socket(connecting_socket);
         connecting_socket = invalid_socket;
         return -3;
     }
@@ -868,29 +849,14 @@ int pre_connect_socket(socket_handle& connecting_socket, const char* ip_address,
         return -2;
     }
 
-#ifdef _WIN32
-    int socket_timeout = 2 * 1000;			//设置发送超时2秒
-    if (::setsockopt(connecting_socket, SOL_SOCKET, SO_SNDTIMEO, (char*)&socket_timeout, sizeof(socket_timeout)) == socket_error)
+    if (set_socket_timeout(connecting_socket, SO_SNDTIMEO) == socket_error)
     {
-        lfrp_print_error("%s %s,%d: connect socket %s:%d setopt SendTimeout %d error\n", get_current_time_string(), __FUNCTION__, __LINE__, ip_address, port, socket_timeout);
+        lfrp_print_error("%s %s,%d: connect socket %s:%d setopt SendTimeout %d error\n", get_current_time_string(), __FUNCTION__, __LINE__, ip_address, port, socket_timeout_seconds);
     }
-
-    socket_timeout = 2 * 1000;			//设置接收超时2秒
-    if (::setsockopt(connecting_socket, SOL_SOCKET, SO_RCVTIMEO, (char*)&socket_timeout, sizeof(socket_timeout)) == socket_error)
+    if (set_socket_timeout(connecting_socket, SO_RCVTIMEO) == socket_error)
     {
-        lfrp_print_error("%s %s,%d: connect socket %s:%d setopt RecvTimeout %d error\n", get_current_time_string(), __FUNCTION__, __LINE__, ip_address, port, socket_timeout);
+        lfrp_print_error("%s %s,%d: connect socket %s:%d setopt RecvTimeout %d error\n", get_current_time_string(), __FUNCTION__, __LINE__, ip_address, port, socket_timeout_seconds);
     }
-#else
-    timeval timeval_send_recv = { 3, 0 };
-    if (::setsockopt(connecting_socket, SOL_SOCKET, SO_SNDTIMEO, (char*)&timeval_send_recv, sizeof(timeval_send_recv)) == socket_error)
-    {
-        lfrp_print_error("%s %s,%d: connect socket %s:%d setopt SendTimeout %d error\n", get_current_time_string(), __FUNCTION__, __LINE__, ip_address, port, 3);
-    }
-    if (::setsockopt(connecting_socket, SOL_SOCKET, SO_RCVTIMEO, (char*)&timeval_send_recv, sizeof(timeval_send_recv)) == socket_error)
-    {
-        lfrp_print_error("%s %s,%d: connect socket %s:%d setopt RecvTimeout %d error\n", get_current_time_string(), __FUNCTION__, __LINE__, ip_address, port, 3);
-    }
-#endif
 
     // 设置TCP的NoDelay，避免小包延迟
     int enable = 1;
@@ -904,23 +870,12 @@ int pre_connect_socket(socket_handle& connecting_socket, const char* ip_address,
 int process_connect_socket(socket_handle& connecting_socket, const char* ip_address, int port)
 {
     sockaddr_in addr_srv;
-#ifdef _WIN32
-    addr_srv.sin_addr.S_un.S_addr = inet_addr(ip_address);
-#else
     addr_srv.sin_addr.s_addr = inet_addr(ip_address);
-#endif
     addr_srv.sin_family = AF_INET;
     addr_srv.sin_port = htons(port);
 
     /* 非阻塞式连接 */
-#ifdef _WIN32
-    unsigned long mode = 1;
-    int operation_result = ioctlsocket(connecting_socket, FIONBIO, &mode);
-#else
-    int flags;
-    flags = fcntl(connecting_socket, F_GETFL, NULL);
-    int operation_result = fcntl(connecting_socket, F_SETFL, flags | O_NONBLOCK);
-#endif
+    int operation_result = set_socket_blocking(connecting_socket, false);
     if (operation_result != socket_no_error)
     {
         lfrp_print_error("%s %s,%d: connect socket %s:%d ioctlsocket error %d\n", get_current_time_string(), __FUNCTION__, __LINE__, ip_address, port, operation_result);
@@ -947,16 +902,12 @@ int connect_socket(socket_handle& connecting_socket, const char* ip_address, int
 
 int init_socket()
 {
-#ifdef _WIN32
-    int startup_result = 0;
-    WSADATA wsa_data;
-    if (0 != (startup_result = WSAStartup(MAKEWORD(2, 2), &wsa_data)))
+    if (initialize_platform_sockets() != 0)
     {
-        WSASetLastError(startup_result); //WSAStartup不会自动设置错误代码
         lfrp_print_socket_error("WSAStartup()");
         return -1;
     }
-#elif defined(lfrp_use_epoll)
+#ifdef lfrp_use_epoll
     // 初始化epoll相关
     epoll_init();
 #endif
@@ -986,47 +937,25 @@ int listen_socket(socket_handle& listening_socket, const char* ip_address, int p
     int opt = 1;
     setsockopt(listening_socket, SOL_SOCKET, SO_REUSEADDR, (char*)&opt, sizeof(opt));
 
-#ifdef _WIN32
-    u_long type = 1;
-    ioctlsocket(listening_socket, FIONBIO, &type);
-#else
-    fcntl(listening_socket, F_SETFL, O_NONBLOCK);
-#endif
+    set_listener_nonblocking(listening_socket);
     if (socket_error == bind(listening_socket,
         (sockaddr*)&client_service,
         sizeof(client_service)
     ))
     {
         lfrp_print_socket_error("bind()");
-#ifdef _WIN32
-        closesocket(listening_socket);
-#else
-        close(listening_socket);
-#endif
+        close_native_socket(listening_socket);
         return -1;
     }
     if (socket_error == listen(listening_socket, lfrp_default_backlog))
     {
         lfrp_print_socket_error("listen()");
-#ifdef _WIN32
-        closesocket(listening_socket);
-#else
-        close(listening_socket);
-#endif
+        close_native_socket(listening_socket);
         return -1;
     }
     printf("%s [Server]监听 %s:%d\n", get_current_time_string(), ip_address, port);
 
     return 0;
-}
-
-bool is_retryable_send_error(int error_code)
-{
-#ifdef _WIN32
-    return (error_code == WSAEWOULDBLOCK);
-#else
-    return (error_code == EAGAIN || error_code == EWOULDBLOCK || error_code == EINTR);
-#endif
 }
 
 void delete_buffer_items(send_buffers& buffers, int index)
@@ -1037,30 +966,6 @@ void delete_buffer_items(send_buffers& buffers, int index)
         tmp_buf.push_back(buffers[i]);
     }
     buffers = tmp_buf;
-}
-
-uint64_t get_current_milliseconds()
-{
-#ifdef _WIN32
-    return (uint64_t)GetTickCount();
-#else
-    struct timeval tm;
-    float time_used;
-    gettimeofday(&tm, NULL);
-    return (uint64_t)tm.tv_sec * 1000 + tm.tv_usec / 1000;
-#endif
-}
-
-unsigned int get_current_seconds()
-{
-#ifdef _WIN32
-    return (unsigned int)GetTickCount() / 1000;
-#else
-    struct timeval tm;
-    float time_used;
-    gettimeofday(&tm, NULL);
-    return tm.tv_sec;
-#endif
 }
 
 // 此函数务必单线程使用，里面使用了静态变量

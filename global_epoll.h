@@ -48,6 +48,8 @@
 #endif
 
 #ifdef lfrp_use_epoll
+#include "global.h"
+
 extern int epoll_fd;
 extern int thread_count;
 extern bool exit_requested;

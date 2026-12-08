@@ -1,7 +1,4 @@
-﻿#ifndef _WIN32
-#include <unistd.h>
-#include <string.h>
-#endif
+#include <cstring>
 #include <algorithm>
 #include <fstream>
 #include "aes.h"

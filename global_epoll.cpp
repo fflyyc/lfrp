@@ -13,6 +13,8 @@
 
 #ifdef lfrp_use_epoll
 #include <sys/timerfd.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 int epoll_fd = 0;
 int thread_count = 1;

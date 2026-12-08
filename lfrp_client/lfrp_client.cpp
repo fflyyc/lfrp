@@ -11,7 +11,8 @@
 #include "../aes.h"
 #include "../global_epoll.h"
 
-#pragma comment(lib,"ws2_32.lib")
+#include "io/select/select_native.h"
+#include <algorithm>
 
 // 本地服务信息
 std::string server_host = "127.0.0.1";
@@ -429,7 +430,7 @@ int main_select(socket_handle& listening_socket)
             if (tunnel_endpoint.sock != invalid_socket)
             {
                 lfrp_set_fds(&tunnel_endpoint, read_fd_set, write_fd_set);
-                max_socket = max(max_socket, tunnel_endpoint.sock);
+                max_socket = std::max<socket_handle>(max_socket, tunnel_endpoint.sock);
                 fds_set = true;
             }
             for (socket_map::iterator iter = map_svr.begin(); iter != map_svr.end(); iter++)
@@ -438,7 +439,7 @@ int main_select(socket_handle& listening_socket)
                 if (socket_state && socket_state->sock != invalid_socket)
                 {
                     lfrp_set_fds(socket_state, read_fd_set, write_fd_set);
-                    max_socket = max(max_socket, socket_state->sock);
+                    max_socket = std::max<socket_handle>(max_socket, socket_state->sock);
                     fds_set = true;
                 }
             }
@@ -447,11 +448,7 @@ int main_select(socket_handle& listening_socket)
             {
                 timeval timeval_select = { 5, 0 };
                 //这个操作会被阻塞
-#ifdef _WIN32
-                result = select(0, &read_fd_set, &write_fd_set, NULL, &timeval_select);
-#else
-                result = select(max_socket + 1, &read_fd_set, &write_fd_set, NULL, &timeval_select);
-#endif
+                result = wait_select(max_socket, &read_fd_set, &write_fd_set, NULL, &timeval_select);
                 if (result == 0)
                 {
                     unsigned int now_seconds = get_current_seconds();
@@ -489,15 +486,11 @@ int main_select(socket_handle& listening_socket)
                 }
 
                 //其他socket可用了，判断哪些能读，哪些能写
-#ifdef _WIN32
-                if (read_fd_set.fd_count > 0)
-#endif
+                if (should_process_select_set(read_fd_set))
                 {
                     result = process_read(&tunnel_endpoint, map_svr, read_fd_set);
                 }
-#ifdef _WIN32
-                if (write_fd_set.fd_count > 0)
-#endif
+                if (should_process_select_set(write_fd_set))
                 {
                     result |= process_write(&tunnel_endpoint, map_svr, write_fd_set);
                 }

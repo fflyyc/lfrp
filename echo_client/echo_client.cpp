@@ -5,38 +5,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string>
-#ifdef _WIN32
-#include <winsock2.h>
-
-using socket_handle = SOCKET;
-constexpr socket_handle invalid_socket = INVALID_SOCKET;
-constexpr int socket_error = SOCKET_ERROR;
-inline int get_last_socket_error() { return WSAGetLastError(); }
-#define lfrp_sleep Sleep
-#pragma comment(lib,"ws2_32.lib")
-#elif 1/*defined(lfrp_use_epoll)*/
-#include "../global.h"
+#include "platform/socket_ops.h"
 #include "../global_epoll.h"
+#ifdef lfrp_use_epoll
+#include "../global.h"
 #undef lfrp_buffer_size
-#else
-#include <sys/types.h>      
-#include <sys/socket.h>
-#include <netinet/in.h>
-#include <arpa/inet.h>
-#include <netinet/tcp.h>
-#include <unistd.h>
-#include <fcntl.h>
-#include <errno.h>
-#include <string.h>
-
-using socket_handle = int;
-constexpr int socket_error = -1;
-constexpr socket_handle invalid_socket = static_cast<socket_handle>(-1);
-
-static int get_last_socket_error() { return errno; }
-#define lfrp_sleep   sleep
-#define max(a,b)            (((a) > (b)) ? (a) : (b))
-#define nullptr     0
 #endif
 
 std::string ip = "127.0.0.1";
@@ -52,23 +25,15 @@ struct sockaddr_in echo_server_client_addresses[lfrp_client_count];
 
 #define lfrp_user_error -1
 
-#ifdef _WIN32
-#define lfrp_send_flags     0
-#else
-#define lfrp_send_flags     MSG_NOSIGNAL
-#endif
 
 int tcp_client_init(const char* ip, int remote_port)
 {
     struct sockaddr_in ser; //服务器端地址
-#ifdef _WIN32
-    WSADATA wsa_data;
-    if (WSAStartup(MAKEWORD(2, 2), &wsa_data) != 0)
+    if (initialize_platform_sockets() != 0)
     {
-        printf("Failed to load Winsock.\n"); //Winsock 初始化错误
+        printf("Failed to load Winsock.\n");
         return -1;
     }
-#endif
     ser.sin_family = AF_INET;                        //初始化服务器地址信息
     ser.sin_port = htons(remote_port);                     //端口转换为网络字节序
     ser.sin_addr.s_addr = inet_addr(ip); //IP 地址转换为网络字节序
@@ -120,12 +85,8 @@ int tcp_client_recv(unsigned char* message_buffer, int* len)
 
 int close_tcp_client()
 {
-#ifdef _WIN32
-    closesocket(client_socket); //关闭 socket
-    WSACleanup();
-#else
-    close(client_socket); //关闭 socket
-#endif
+    close_native_socket(client_socket);
+    cleanup_platform_sockets();
     
     return 0;
 }

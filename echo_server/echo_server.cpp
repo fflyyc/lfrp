@@ -5,38 +5,13 @@
 #include <stdio.h>
 #include <iostream>
 #include <string.h>
-#ifdef _WIN32
-#include <winsock2.h>
-
-using socket_handle = SOCKET;
-using socket_event_mask = DWORD;
-constexpr socket_handle invalid_socket = INVALID_SOCKET;
-constexpr int socket_error = SOCKET_ERROR;
-inline int get_last_socket_error() { return WSAGetLastError(); }
-#pragma comment(lib,"ws2_32.lib")
-#define lfrp_close_socket closesocket
-#elif 1/*defined(lfrp_use_epoll)*/
-#include "../global.h"
+#include "platform/socket_ops.h"
+#include "io/select/select_native.h"
+#include <algorithm>
 #include "../global_epoll.h"
+#ifdef lfrp_use_epoll
+#include "../global.h"
 #undef lfrp_buffer_size
-#define lfrp_close_socket close
-#else
-#include <sys/types.h>      
-#include <sys/socket.h>
-#include <netinet/in.h>
-#include <arpa/inet.h>
-#include <unistd.h>
-#include <fcntl.h>
-#include <errno.h>
-
-using socket_handle = int;
-using socket_event_mask = unsigned int;
-constexpr int socket_error = -1;
-constexpr socket_handle invalid_socket = static_cast<socket_handle>(-1);
-
-static int get_last_socket_error() { return errno; }
-#define lfrp_close_socket close
-#define max(a,b)            (((a) > (b)) ? (a) : (b))
 #endif
 
 #define lfrp_ip "127.0.0.1"
@@ -54,11 +29,6 @@ int curr_size = 0; //当前的句柄数
 #define lfrp_max_send_size   512
 #define lfrp_buffer_size     lfrp_max_send_size+1
 
-#ifdef _WIN32
-#define lfrp_send_flags     0
-#else
-#define lfrp_send_flags     MSG_NOSIGNAL
-#endif
 
 int port = lfrp_default_port;
 typedef struct echo_socket_entry_tag
@@ -72,19 +42,14 @@ typedef struct echo_socket_entry_tag
 
 int main_select()
 {
-    int startup_result = 0;
     struct sockaddr_in client_service;
     socket_handle listening_socket = invalid_socket;
     int result = 0;
-#ifdef _WIN32
-    WSADATA wsa_data;
-    if (0 != (startup_result = WSAStartup(MAKEWORD(2, 2), &wsa_data)))
+    if (initialize_platform_sockets() != 0)
     {
-        WSASetLastError(startup_result); //WSAStartup不会自动设置错误代码
         lfrp_print_socket_error("WSAStartup()");
         return 1;
     }
-#endif //  _WIN32
 
     client_service.sin_family = AF_INET;
     //client_service.sin_addr.s_addr = inet_addr(IP);
@@ -97,25 +62,20 @@ int main_select()
         lfrp_print_socket_error("socket()");
         return 1;
     }
-#ifdef _WIN32
-    u_long type = 1;
-    ioctlsocket(listening_socket, FIONBIO, &type);
-#else
-    fcntl(listening_socket, F_SETFL, O_NONBLOCK);
-#endif
+    set_listener_nonblocking(listening_socket);
     if (socket_error == bind(listening_socket,
         (sockaddr*)&client_service,
         sizeof(client_service)
     ))
     {
         lfrp_print_socket_error("bind()");
-        lfrp_close_socket(listening_socket);
+        close_native_socket(listening_socket);
         return 1;
     }
     if (socket_error == listen(listening_socket, lfrp_default_backlog))
     {
         lfrp_print_socket_error("listen()");
-        lfrp_close_socket(listening_socket);
+        close_native_socket(listening_socket);
     }
     printf("[Server]监听 %s:%d\n", lfrp_ip, port);    //存放所有的socket，包括用于accept的socket。
     echo_socket_entry sock_list[10];
@@ -141,14 +101,10 @@ int main_select()
                 }
                 //对所有的客户端连接select
                 FD_SET(sock_list[i].sock, &read_fd_set);
-                max_socket = max(max_socket, sock_list[i].sock);
+                max_socket = std::max<socket_handle>(max_socket, sock_list[i].sock);
             }
             //这个操作会被阻塞
-#ifdef _WIN32
-            result = select(0, &read_fd_set, &write_fd_set, NULL, NULL);
-#else
-            result = select(max_socket + 1, &read_fd_set, &write_fd_set, NULL, NULL);
-#endif
+            result = wait_select(max_socket, &read_fd_set, &write_fd_set, NULL, NULL);
             if (FD_ISSET(listening_socket, &read_fd_set))
             {
                 socket_handle new_client_socket = accept(listening_socket, NULL, NULL);
@@ -158,9 +114,7 @@ int main_select()
                 break;
             }
             //其他socket可用了，判断哪些能读，哪些能写
-#ifdef _WIN32
-            if (read_fd_set.fd_count > 0)
-#endif
+            if (should_process_select_set(read_fd_set))
             {
                 for (int i = 0; i < curr_size; i++)
                 {
@@ -170,7 +124,7 @@ int main_select()
                         result = recv(sock_list[i].sock, sock_list[i].inline_buffer, lfrp_max_send_size, 0);
                         if (result == socket_error || result == 0)
                         {
-                            lfrp_close_socket(sock_list[i].sock);
+                            close_native_socket(sock_list[i].sock);
                             //移除sock_list
                             for (int j = i; j < curr_size - 1; j++)
                             {
@@ -188,9 +142,7 @@ int main_select()
                     }
                 }
             }
-#ifdef _WIN32
-            if (write_fd_set.fd_count > 0)
-#endif
+            if (should_process_select_set(write_fd_set))
             {
                 for (int i = 0; i < curr_size; i++)
                 {
@@ -203,7 +155,7 @@ int main_select()
                             //事实上，这里可能会有result小于buffer_length的情况
                             if (result == socket_error)
                             {
-                                lfrp_close_socket(sock_list[i].sock);
+                                close_native_socket(sock_list[i].sock);
                                 //移除sock_list
                                 for (int j = i; j < curr_size - 1; j++)
                                 {

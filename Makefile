@@ -8,11 +8,12 @@ target_lfrp_server = ./bin/lfrp_server
 target_echo_client = ./bin/echo_client
 target_echo_server = ./bin/echo_server
 target_dir = ./bin
-include_flags = -I /usr/include/
+include_flags = -Isrc -Isrc/platform/linux -I /usr/include/
 library_dir_flags = -L /usr/lib/
 library_flags = -lpthread
 
-src = $(wildcard *.cpp)
+platform_src = src/platform/linux/socket_ops.cpp src/io/select/select_linux.cpp
+src = $(wildcard *.cpp) $(platform_src)
 objs = $(patsubst %.cpp,%.o,$(src))
 
 src_lfrp_tunnel = $(wildcard ./lfrp_tunnel/*.cpp)

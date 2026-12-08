@@ -11,7 +11,8 @@
 #include "../aes.h"
 #include "../global_epoll.h"
 
-#pragma comment(lib,"ws2_32.lib")
+#include "io/select/select_native.h"
+#include <algorithm>
 
 socket_pair_map map_socket_pair;   // 提供服务和访问者对
 socket_vector sockets;          // 刚建立连接，还未判断类型的临时socket
@@ -470,12 +471,12 @@ int main_select(socket_handle& listening_socket)
                 if (pair.server_side && pair.server_side->sock != invalid_socket)
                 {
                     lfrp_set_fds(pair.server_side, read_fd_set, write_fd_set);
-                    max_socket = max(max_socket, pair.server_side->sock);
+                    max_socket = std::max<socket_handle>(max_socket, pair.server_side->sock);
                 }
                 if (pair.visitor_side && pair.visitor_side->sock != invalid_socket)
                 {
                     lfrp_set_fds(pair.visitor_side, read_fd_set, write_fd_set);
-                    max_socket = max(max_socket, pair.visitor_side->sock);
+                    max_socket = std::max<socket_handle>(max_socket, pair.visitor_side->sock);
                 }
             }
 
@@ -493,7 +494,7 @@ int main_select(socket_handle& listening_socket)
                     else
                     {
                         lfrp_set_fds(sockets[i], read_fd_set, write_fd_set);
-                        max_socket = max(max_socket, sockets[i]->sock);
+                        max_socket = std::max<socket_handle>(max_socket, sockets[i]->sock);
                     }
                 }
             }
@@ -513,11 +514,7 @@ int main_select(socket_handle& listening_socket)
 
             timeval timeval_select = { 5, 0 };
             //这个操作会被阻塞
-#ifdef _WIN32
-            result = select(0, &read_fd_set, &write_fd_set, NULL, &timeval_select);
-#else
-            result = select(max_socket + 1, &read_fd_set, &write_fd_set, NULL, &timeval_select);
-#endif
+            result = wait_select(max_socket, &read_fd_set, &write_fd_set, NULL, &timeval_select);
             if (result == 0)
             {
                 // lfrp_server和lfrp_client都会发心跳，如果30秒还没数据，认为假连断开
@@ -545,15 +542,11 @@ int main_select(socket_handle& listening_socket)
                 }
             }
             //其他socket可用了，判断哪些能读，哪些能写
-#ifdef _WIN32
-            if (read_fd_set.fd_count > 0)
-#endif
+            if (should_process_select_set(read_fd_set))
             {
                 process_read(map_socket_pair, read_fd_set);
             }
-#ifdef _WIN32            
-            if (write_fd_set.fd_count > 0)
-#endif
+            if (should_process_select_set(write_fd_set))
             {
                 process_write(map_socket_pair, write_fd_set);
             }

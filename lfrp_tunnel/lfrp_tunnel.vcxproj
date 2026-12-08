@@ -143,6 +143,7 @@
     <ClInclude Include="..\global.h" />
     <ClInclude Include="..\global_epoll.h" />
   </ItemGroup>
+  <Import Project="..\src\platform\windows\platform.props" />
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>

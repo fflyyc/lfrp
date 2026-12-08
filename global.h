@@ -11,41 +11,7 @@
 #include <mutex>
 #include <shared_mutex>
 #include <condition_variable>
-#ifdef _WIN32
-#include <winsock2.h>
-
-using socket_handle = SOCKET;
-using socket_event_mask = DWORD;
-constexpr socket_handle invalid_socket = INVALID_SOCKET;
-constexpr int socket_error = SOCKET_ERROR;
-constexpr int socket_no_error = NO_ERROR;
-inline int get_last_socket_error() { return WSAGetLastError(); }
-#define lfrp_sleep Sleep
-#else
-#include <sys/types.h>      
-#include <sys/socket.h>
-#include <netinet/in.h>
-#include <arpa/inet.h>
-#include <netinet/tcp.h>
-#include <unistd.h>
-#include <fcntl.h>
-#include <errno.h>
-#include <sys/epoll.h>
-#include <pthread.h>
-#include <sys/sysinfo.h>
-#include <sys/resource.h>
-
-using socket_handle = int;
-using socket_event_mask = unsigned int;
-constexpr int socket_error = -1;
-constexpr socket_handle invalid_socket = static_cast<socket_handle>(-1);
-constexpr int socket_no_error = 0;
-
-extern int get_last_socket_error();
-#define lfrp_sleep   sleep
-#define max(a,b)            (((a) > (b)) ? (a) : (b))
-#define nullptr     0
-#endif
+#include "platform/socket_ops.h"
 
 /*******************************************************
 * 1.本程序为专用AES，只用一个全局key加密
@@ -113,11 +79,6 @@ enum record_type
 };
 
 
-#ifdef _WIN32
-#define lfrp_elem_buffer_size    1024*1024   // 增大内容避免不停new内存
-#else
-#define lfrp_elem_buffer_size    16*1024   // 增大内容避免不停new内存
-#endif
 #define lfrp_recv_buffer_size    10*1024        // socket接受一次大小
 #define lfrp_buffer_size 1024
 #define lfrp_pack_size_header 12
@@ -126,11 +87,6 @@ enum record_type
 #define lfrp_pack_size_data  20
 #define lfrp_pack_size_header_max 20
 
-#ifdef _WIN32
-#define lfrp_send_flags     0
-#else
-#define lfrp_send_flags     MSG_NOSIGNAL
-#endif
 
 
 struct packet_buffer
