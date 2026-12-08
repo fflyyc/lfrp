@@ -137,13 +137,13 @@
   <ItemGroup>
     <ClCompile Include="..\aes.cpp" />
     <ClCompile Include="..\global.cpp" />
-    <ClCompile Include="..\global_epoll.cpp" />
-    <ClCompile Include="lfrp_client.cpp" />
+    <ClCompile Include="..\src\io\select\select_loop.cpp" />
+    <ClCompile Include="..\src\apps\lfrp_client\main.cpp" />
+    <ClCompile Include="..\src\apps\lfrp_client\client_select.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\aes.h" />
     <ClInclude Include="..\global.h" />
-    <ClInclude Include="..\global_epoll.h" />
   </ItemGroup>
   <Import Project="..\src\platform\windows\platform.props" />
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

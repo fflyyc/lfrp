@@ -1,0 +1,75 @@
+#include "io/select/select_loop.h"
+
+void lfrp_set_fds(lfrp_socket* socket_state, fd_set& read_fd_set, fd_set& write_fd_set)
+{
+    if (socket_state != nullptr)
+    {
+        //对需要send的客户端连接select
+        if (socket_state->event_flags == lfrp_op_write)
+        {
+            FD_SET(socket_state->sock, &write_fd_set);
+        }
+        //对所有的客户端连接select
+        FD_SET(socket_state->sock, &read_fd_set);
+    }
+}
+
+namespace
+{
+int check_connected(socket_handle& connecting_socket)
+{
+    int operation_result = set_socket_blocking(connecting_socket, true);
+    if (operation_result != socket_no_error)
+    {
+        lfrp_print_error("%s %s,%d: connect socket %s:%d ioctlsocket error %d\n", get_current_time_string(), __FUNCTION__, __LINE__, operation_result);
+    }
+
+    timeval timeval = { 0 };
+    timeval.tv_sec = 0;
+    timeval.tv_usec = 3 * 1000 * 1000;
+
+    fd_set write_fds, error_fds;
+    FD_ZERO(&write_fds);
+    FD_ZERO(&error_fds);
+    FD_SET(connecting_socket, &write_fds);
+    FD_SET(connecting_socket, &error_fds);
+
+    wait_select(connecting_socket, NULL, &write_fds, &error_fds, &timeval);
+    if (FD_ISSET(connecting_socket, &write_fds))
+    {
+        return 0;
+    }
+    else
+    {
+        close_native_socket(connecting_socket);
+        connecting_socket = invalid_socket;
+        return -3;
+    }
+}
+} // namespace
+
+int connect_socket(socket_handle& connecting_socket, const char* ip_address, int port)
+{
+    if (pre_connect_socket(connecting_socket, ip_address, port) < 0)
+    {
+        return 0;
+    }
+
+    process_connect_socket(connecting_socket, ip_address, port);
+    return check_connected(connecting_socket);
+}
+
+void close_lfrp_socket(lfrp_socket* socket_state)
+{
+    if (socket_state == nullptr)
+        return;
+    lfrp_print_info("%s %s,%d: close socketID %d\n", get_current_time_string(), __FUNCTION__, __LINE__, socket_state->sock);
+
+    if (socket_state->sock != invalid_socket)
+    {
+        close_native_socket(socket_state->sock);
+    }
+
+    socket_state->clear_buffer();
+    socket_state->sock = invalid_socket;
+}

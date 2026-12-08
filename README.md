@@ -29,9 +29,7 @@ The startup commands of all programs are as follows：
 4. the echo_client connect 192.168.68.100:12345 to use the service such as remote desktop.
 
 # Notice
-1. For personal use, it is recommended to use select mode. This branch default use epoll mode in linux, if change to select mode:
-* comment out `#define lfrp_use_epoll` in `global_epoll.h`,
-* change "#elif 1/*defined(lfrp_use_epoll)*/" in the header of echo_server.cpp and echo_client.cpp to "#elif 0/*defined(lfrp_use_epoll)*/".
+1. Windows builds use select. On Linux, `make` (or `make io=epoll`) builds epoll in `bin/`, and `make io=select` builds select in `build/linux/select/bin/`.
 2. In epoll mode, service number is used for load banlance, and all lfrp_client programs or lfrp_server can't use the same service number.
 3. In epoll mode, log files use the executable name, such as lfrp_client.txt.
 

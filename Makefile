@@ -1,64 +1,54 @@
-#CFLAGS = -g -m64 -std=c++17 -march=native
-CFLAGS = -g -m64 -std=c++17 -O2 -march=native
-#CFLAGS = -g -m64 -std=c++11 -O2 -march=native
-#CFLAGS = -g -m64 -std=c++11 -march=native
-target_lfrp_tunnel = ./bin/lfrp_tunnel
-target_lfrp_client = ./bin/lfrp_client
-target_lfrp_server = ./bin/lfrp_server
-target_echo_client = ./bin/echo_client
-target_echo_server = ./bin/echo_server
-target_dir = ./bin
-include_flags = -Isrc -Isrc/platform/linux -I /usr/include/
-library_dir_flags = -L /usr/lib/
-library_flags = -lpthread
+.DEFAULT_GOAL := all
 
-platform_src = src/platform/linux/socket_ops.cpp src/io/select/select_linux.cpp
-src = $(wildcard *.cpp) $(platform_src)
-objs = $(patsubst %.cpp,%.o,$(src))
+io ?= epoll
+CFLAGS ?= -g -m64 -std=c++17 -O2 -march=native
+LDLIBS ?= -lpthread
+CPPFLAGS += -I. -Isrc -Isrc/platform/linux
 
-src_lfrp_tunnel = $(wildcard ./lfrp_tunnel/*.cpp)
-objs_lfrp_tunnel = $(patsubst %.cpp,%.o,$(src_lfrp_tunnel))
+obj_dir := build/linux/$(io)/obj
+platform_src := src/platform/linux/socket_ops.cpp
+core_src := aes.cpp global.cpp
 
-src_lfrp_client = $(wildcard ./lfrp_client/*.cpp)
-objs_lfrp_client = $(patsubst %.cpp,%.o,$(src_lfrp_client))
+ifeq ($(io),epoll)
+target_dir ?= bin
+io_src := src/io/epoll/epoll_loop.cpp
+echo_src := $(core_src) $(io_src)
+else ifeq ($(io),select)
+target_dir ?= build/linux/select/bin
+platform_src += src/io/select/select_linux.cpp
+io_src := src/io/select/select_loop.cpp
+else
+$(error io must be epoll or select)
+endif
 
-src_lfrp_server = $(wildcard ./lfrp_server/*.cpp)
-objs_lfrp_server = $(patsubst %.cpp,%.o,$(src_lfrp_server))
+all_objects :=
+executables :=
 
-src_echo_client = $(wildcard ./echo_client/*.cpp)
-objs_echo_client = $(patsubst %.cpp,%.o,$(src_echo_client))
+define app
+$(1)_sources := src/apps/$(1)/main.cpp src/apps/$(1)/$(2)_$(io).cpp $(3)
+$(1)_objects := $$(patsubst %.cpp,$$(obj_dir)/%.o,$$($(1)_sources))
+all_objects += $$($(1)_objects)
+executables += $$(target_dir)/$(1)
 
-src_echo_server = $(wildcard ./echo_server/*.cpp)
-objs_echo_server = $(patsubst %.cpp,%.o,$(src_echo_server))
+$$(target_dir)/$(1): $$($(1)_objects)
+	@mkdir -p $$(@D)
+	$$(CXX) $$(LDFLAGS) $$^ $$(LDLIBS) -o $$@
+endef
 
-all : $(target_lfrp_tunnel) $(target_lfrp_client) $(target_lfrp_server) $(target_echo_client) $(target_echo_server)
+$(eval $(call app,lfrp_tunnel,tunnel,$(core_src) $(platform_src) $(io_src)))
+$(eval $(call app,lfrp_client,client,$(core_src) $(platform_src) $(io_src)))
+$(eval $(call app,lfrp_server,server,$(core_src) $(platform_src) $(io_src)))
+$(eval $(call app,echo_client,client,$(platform_src) $(echo_src)))
+$(eval $(call app,echo_server,server,$(platform_src) $(echo_src)))
 
-#bin:
-#	mkdir -p ./bin
+.PHONY: all clean
+all: $(executables)
 
-$(target_lfrp_tunnel) : $(objs) $(objs_lfrp_tunnel)
-	@mkdir -p $(target_dir)
-	g++ -Dlfrp_build_tunnel $(CFLAGS) $(objs) $(objs_lfrp_tunnel) $(library_dir_flags) $(library_flags) -o $(target_lfrp_tunnel) $(include_flags)
-	
-$(target_lfrp_client) : $(objs) $(objs_lfrp_client)
-	@mkdir -p $(target_dir)
-	g++ -Dlfrp_build_client $(CFLAGS) $(objs) $(objs_lfrp_client) $(library_dir_flags) $(library_flags) -o $(target_lfrp_client) $(include_flags)
-	
-$(target_lfrp_server) : $(objs) $(objs_lfrp_server)
-	@mkdir -p $(target_dir)
-	g++ -Dlfrp_build_server $(CFLAGS) $(objs) $(objs_lfrp_server) $(library_dir_flags) $(library_flags) -o $(target_lfrp_server) $(include_flags)
-	
-$(target_echo_client) : $(objs_echo_client)
-	@mkdir -p $(target_dir)
-	g++ $(CFLAGS) $(objs) $(objs_echo_client) $(library_dir_flags) $(library_flags) -o $(target_echo_client) $(include_flags)
-	
-$(target_echo_server) : $(objs_echo_server)
-	@mkdir -p $(target_dir)
-	g++ $(CFLAGS) $(objs) $(objs_echo_server) $(library_dir_flags) $(library_flags) -o $(target_echo_server) $(include_flags)
+$(obj_dir)/%.o: %.cpp
+	@mkdir -p $(@D)
+	$(CXX) $(CPPFLAGS) $(CFLAGS) -MMD -MP -c $< -o $@
 
-%.o: %.cpp
-	g++ $(CFLAGS) $(include_flags) $(library_flags) $(library_dir_flags) -c $< -o $@
+-include $(sort $(all_objects:.o=.d))
 
-.PHONY:clean
 clean:
-	rm -f $(objs) $(target_lfrp_tunnel) $(objs_lfrp_tunnel) $(target_lfrp_client) $(objs_lfrp_client) $(target_lfrp_server) $(objs_lfrp_server) $(target_echo_client) $(objs_echo_client) $(target_echo_server) $(objs_echo_server)
+	$(RM) $(sort $(all_objects) $(all_objects:.o=.d)) $(executables)

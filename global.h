@@ -1,4 +1,4 @@
-﻿#ifndef lfrp_global_h
+#ifndef lfrp_global_h
 #define lfrp_global_h
 
 #include <iostream>
@@ -173,7 +173,6 @@ typedef std::map<int, lfrp_socket*> socket_map;         // 业务端点根据sok
 typedef std::map<int, int>  sequence_map;                    // socketID->NextSeq
 
 
-void lfrp_set_fds(lfrp_socket* socket_state, fd_set& read_fd_set, fd_set& write_fd_set);
 char* get_socket_buffer(lfrp_socket* socket_state);
 char* get_socket_encrypted_buffer(lfrp_socket* socket_state);
 
@@ -228,14 +227,9 @@ void get_info_from_buffer(packet_buffer& buf, int& type_code, int& byte_length, 
 // 获取最后一个包信息，注意这个函数要求最后的包头至少包含包大小字段
 int get_last_packet_length_info(lfrp_socket* socket_state, int& buffered_length, int& packet_length);
 
-// 初始化socket
-int init_socket();
-
 // 连接socket封装
 int pre_connect_socket(socket_handle& connecting_socket, const char* ip_address, int port);
 int process_connect_socket(socket_handle& connecting_socket, const char* ip_address, int port);
-int connect_socket(socket_handle& connecting_socket, const char* ip_address, int port);
-int check_connected(socket_handle& connecting_socket);
 
 // 监听socket
 int listen_socket(socket_handle& listening_socket, const char* ip_address, int port);

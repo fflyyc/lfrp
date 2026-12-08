@@ -127,7 +127,8 @@
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
-    <ClCompile Include="echo_client.cpp" />
+    <ClCompile Include="..\src\apps\echo_client\main.cpp" />
+    <ClCompile Include="..\src\apps\echo_client\client_select.cpp" />
   </ItemGroup>
   <Import Project="..\src\platform\windows\platform.props" />
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

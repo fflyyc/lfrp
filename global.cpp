@@ -1,4 +1,4 @@
-﻿// global.cpp 
+// global.cpp
 //
 
 #include <iostream>
@@ -9,8 +9,6 @@
 #include <vector>
 #include "global.h"
 #include "aes.h"
-#include "global_epoll.h"
-#include "io/select/select_native.h"
 #include <cstdarg>
 #include <ctime>
 
@@ -93,20 +91,6 @@ void lfrp_socket::clear_buffer()
         }
     }
     send_queue.clear();
-}
-
-void lfrp_set_fds(lfrp_socket* socket_state, fd_set& read_fd_set, fd_set& write_fd_set)
-{
-    if (socket_state != nullptr)
-    {
-        //对需要send的客户端连接select
-        if (socket_state->event_flags == lfrp_op_write)
-        {
-            FD_SET(socket_state->sock, &write_fd_set);
-        }
-        //对所有的客户端连接select
-        FD_SET(socket_state->sock, &read_fd_set);
-    }
 }
 
 int parse_packet_header(lfrp_socket* socket_state)
@@ -340,7 +324,7 @@ int add_aes_recv_data(lfrp_socket* socket_state, char* inline_buffer, int result
                         // Buffer里可能多个包，需要连到最后一个包上。取出最后一个包已经收到的数据，以及包大小
                         int packet_result = get_last_packet_length_info(socket_state, buffered_length, packet_length);
                         if (packet_result < 0)
-                        { 
+                        {
                             // 如果服务有丢包，失败
                             lfrp_print_error("%s %s,%d: receive Pack error %d, the network has drop some packet\n", get_current_time_string(), __FUNCTION__, __LINE__, packet_result);
                             delete[] decrypted_data;
@@ -676,31 +660,6 @@ void encrypt_buffer(packet_buffer& buf)
     buf.byte_length = encrypted_length;
 }
 
-void close_lfrp_socket(lfrp_socket* socket_state)
-{
-    if (socket_state == nullptr)
-        return;
-    lfrp_print_info("%s %s,%d: close socketID %d\n", get_current_time_string(), __FUNCTION__, __LINE__, socket_state->sock);
-
-#ifdef lfrp_use_epoll
-    epoll_delete_event(epoll_fd, socket_state->sock, lfrp_default_epoll_stat);
-    set_service_number(socket_state->sock, -1);
-    remove_sock_from_instance_map(socket_state->sock);
-
-    // todo, 关闭socket前需要清楚worker线程的待做buf，否则复用socket句柄会变成另外的消息，会触发误读写失败？
-    // 最主要问题是运行错线程导致锁失败，目前是靠事件处理前再判断一次线程是否正确，这个无法从逻辑上保证，可能检测后再加入其他线程了
-    add_delay_close(socket_state->sock);   // 延迟关闭，避免太早复用事件错乱
-#else
-    if (socket_state->sock != invalid_socket)
-    {
-        close_native_socket(socket_state->sock);
-    }
-#endif
-
-    socket_state->clear_buffer();
-    socket_state->sock = invalid_socket;
-}
-
 sequence_map map_seq;
 int get_next_sequence(sequence_kind type_code, int socket_id)
 {
@@ -777,7 +736,7 @@ void get_info_from_buffer(packet_buffer& buf, int& type_code, int& byte_length, 
             }
         }
         else if (type_code == packet_type_heartbeat)
-        { 
+        {
             if (byte_length >= lfrp_pack_size_header)
             {
                 // nothing to get
@@ -807,37 +766,6 @@ int get_last_packet_length_info(lfrp_socket* socket_state, int& buffered_length,
         }
     }
     return 0;
-}
-
-int check_connected(socket_handle& connecting_socket)
-{
-    int operation_result = set_socket_blocking(connecting_socket, true);
-    if (operation_result != socket_no_error)
-    {
-        lfrp_print_error("%s %s,%d: connect socket %s:%d ioctlsocket error %d\n", get_current_time_string(), __FUNCTION__, __LINE__, operation_result);
-    }
-
-    timeval timeval = { 0 };
-    timeval.tv_sec = 0;
-    timeval.tv_usec = 3 * 1000 * 1000;
-
-    fd_set write_fds, error_fds;
-    FD_ZERO(&write_fds);
-    FD_ZERO(&error_fds);
-    FD_SET(connecting_socket, &write_fds);
-    FD_SET(connecting_socket, &error_fds);
-
-    wait_select(connecting_socket, NULL, &write_fds, &error_fds, &timeval);
-    if (FD_ISSET(connecting_socket, &write_fds))
-    {
-        return 0;
-    }
-    else
-    {
-        close_native_socket(connecting_socket);
-        connecting_socket = invalid_socket;
-        return -3;
-    }
 }
 
 int pre_connect_socket(socket_handle& connecting_socket, const char* ip_address, int port)
@@ -883,36 +811,6 @@ int process_connect_socket(socket_handle& connecting_socket, const char* ip_addr
 
     int conn_ret = connect(connecting_socket, (sockaddr*)&addr_srv, sizeof(sockaddr));
     return conn_ret;
-}
-
-int connect_socket(socket_handle& connecting_socket, const char* ip_address, int port)
-{
-    if (pre_connect_socket(connecting_socket, ip_address, port) < 0)
-    {
-        return 0;
-    }
-    
-    int conn_ret = process_connect_socket(connecting_socket, ip_address, port);
-#ifdef lfrp_use_epoll
-    return conn_ret;
-#else
-    return check_connected(connecting_socket);
-#endif
-}
-
-int init_socket()
-{
-    if (initialize_platform_sockets() != 0)
-    {
-        lfrp_print_socket_error("WSAStartup()");
-        return -1;
-    }
-#ifdef lfrp_use_epoll
-    // 初始化epoll相关
-    epoll_init();
-#endif
-
-    return 0;
 }
 
 int listen_socket(socket_handle& listening_socket, const char* ip_address, int port)
@@ -1020,7 +918,7 @@ void init_section(const char* section)
     }
 }
 
-// 
+//
 void record_socket_data(record_type type_code, int socket_number, char* data_ptr, int byte_length)
 {
 #ifndef lfrp_record_socket_data
@@ -1061,7 +959,7 @@ void record_socket_data(record_type type_code, int socket_number, char* data_ptr
     default:
         break;
     }
-    
+
     char buffer[256] = { 0 };
     sprintf(buffer, "%d", socket_number);
     record_file_name += buffer;
