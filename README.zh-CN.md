@@ -6,6 +6,10 @@ lfrp 是一个轻量级 TCP 反向代理，通过公网隧道中继访问 NAT �
 
 项目最初作为 frp 的简易备用方案，也可用于学习反向代理的数据流。后续可考虑动态加密密钥，以及缓冲区分配和 AES 的性能优化。
 
+## 跟踪一条连接
+
+从 [select 阅读指南](docs/learning_select.zh-CN.md) 开始。先在本机跑通五个程序的回显，看看两端代理如何注册配对，再跟踪一条访客连接从 `accept()` 到转发和关闭。指南末尾的 [epoll 进阶阅读](docs/learning_select.zh-CN.md#进阶阅读-epoll) 用同一次请求对照线程交接和定时器。
+
 ## 工作方式
 
 - `lfrp_tunnel` 在两端代理都能访问的主机上监听。
@@ -76,13 +80,6 @@ lfrp_client -h 192.168.68.100 -th 203.0.113.10 -tp 12300 -sp 12345 -k "your-shar
 - `src/io/` 管理连接、报文流和事件循环。
 - `src/core/` 包含报文编解码、AES、缓冲区和日志。
 
-### 跟踪一条连接
-
-1. 从 [`client_select.cpp`](src/apps/lfrp_client/client_select.cpp) 或 [`client_epoll.cpp`](src/apps/lfrp_client/client_epoll.cpp) 看客户端如何接收访客连接、发送连接 ID，再把 TCP 数据封装成报文。
-2. 对照 [`packet.cpp`](src/core/protocol/packet.cpp) 和 [`packet_stream.cpp`](src/io/packet_stream.cpp)，看程序如何从 TCP 字节流恢复一帧帧报文，以及接收路径为什么分别缓冲原始字节和解密后的字节。
-3. 在 [`tunnel_select.cpp`](src/apps/lfrp_tunnel/tunnel_select.cpp) 或 [`tunnel_epoll.cpp`](src/apps/lfrp_tunnel/tunnel_epoll.cpp) 查看中继如何按注册的服务号配对并转发报文。
-4. 从 [`server_select.cpp`](src/apps/lfrp_server/server_select.cpp) 或 [`server_epoll.cpp`](src/apps/lfrp_server/server_epoll.cpp) 的 `handle_tunnel_packet` 追踪上游连接的建立、收发和关闭。
-
 ## 本地回归验证
 
 报文单测覆盖基线报文和 AES 密文、报文头和填充、分片与合包、隧道注册和心跳、缓冲区扩容与清理、发送队列和连接序列号。select 的 socket 测试使用临时端口验证监听地址、连接成功和连接被拒。回环脚本可加 `--defaults` 验证五个程序按默认参数启动。
@@ -102,7 +99,7 @@ Windows 可用 PowerShell 调用本机的 Visual Studio C++ 工具链运行单�
 python tests/loopback.py --select build/windows/x64/Debug/bin --extended --restart
 ```
 
-`--extended` 对每种代理组合验证 1 字节至 128 KiB 的二进制回显、同一连接上的多次传输、分段发送和上游断开后的恢复。对于使用同一 I/O 模型的组合，还会验证扫描文本、注册前业务包和一直未注册的空闲连接会被隧道关闭，同时已有和新建业务连接仍可回显。`--restart` 验证同模式组合中的多连接和服务端重启。使用 `--baseline-select` 或 `--baseline-epoll` 可验证与旧版二进制的互通。
+`--extended` 对每种代理组合验证 1 字节至 128 KiB 的二进制回显、多次和分段传输、上游断开后的恢复。它还检查中继能否关闭一次或分两次发送扫描文本的连接，以及注册前发送业务报文的连接。同时确认已有和新建业务连接都能回显，三个代理进程都还在运行。使用同一 I/O 模型的组合还会验证空闲注册超时。`--restart` 验证同模式组合中的多连接和服务端重启。使用 `--baseline-select` 或 `--baseline-epoll` 可验证与旧版二进制的互通。
 
 ## 明文调试
 

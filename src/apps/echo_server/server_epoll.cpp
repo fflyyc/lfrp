@@ -41,29 +41,8 @@ int echo_server_read(int index, int sock, char* buffer_ptr, int count)
     fire_write_event(sock);
 
     return 0;
-
-    int send_offset = 0;
-    int result = send(sock, buffer_ptr + send_offset, count - send_offset, lfrp_send_flags);
-    while ((result > 0 && result < count - send_offset) || (result == socket_error && is_retryable_send_error(get_last_socket_error())))
-    {
-        if (result > 0 && result < count - send_offset)
-        {
-            send_offset += result;
-        }
-        else if (result == socket_error && is_retryable_send_error(get_last_socket_error()))
-        { // Discard bytes already sent and wait for the next EPOLLOUT if the socket would block.
-            lfrp_print_error("%s %s,%d: send to Tun err size %d wsaerr WSAEWOULDBLOCK\n", get_current_time_string(), __FUNCTION__, __LINE__, count);
-            lfrp_sleep(1);
-        }
-        result = send(sock, buffer_ptr + send_offset, count - send_offset, lfrp_send_flags);
-    }
-    if (result == socket_error || result == 0)
-    {
-        lfrp_print_error("%s %s,%d: SocketID %d disconnect because send err %x\n", get_current_time_string(), __FUNCTION__, __LINE__, sock, result);
-    }
-
-    return 0;
 }
+
 int echo_server_write(int index, int sock)
 {
     socket_data_map::iterator iter = socket_data_maps[index].find(sock);

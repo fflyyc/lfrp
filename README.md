@@ -6,6 +6,10 @@ lfrp is a lightweight TCP reverse proxy that exposes a service behind NAT or a f
 
 The project began as a small fallback for frp and can be used to study how data flows through a reverse proxy. Potential improvements include dynamic encryption keys and performance work on buffer allocation and AES.
 
+## Follow a connection in the source
+
+Start with [the select walkthrough](docs/learning_select.md). Run the five-program echo demo, see how the proxies register with the relay, then follow one visitor connection from `accept()` through forwarding and teardown. The guide ends with [advanced epoll reading](docs/learning_select.md#advanced-reading-with-epoll), which follows the same request through worker handoff and timers.
+
 ## How it works
 
 - `lfrp_tunnel` listens on a host that both proxies can reach.
@@ -76,13 +80,6 @@ Each mode stores object files under `build/linux/<mode>/obj/`, so both builds ca
 - `src/io/` manages connections, packet streams, and event loops.
 - `src/core/` contains the packet codec, AES, buffers, and logging.
 
-### Follow a connection in the source
-
-1. Follow the accepted visitor in [`client_select.cpp`](src/apps/lfrp_client/client_select.cpp) or [`client_epoll.cpp`](src/apps/lfrp_client/client_epoll.cpp). The client announces a connection ID, then reads visitor bytes into data frames.
-2. Read [`packet.cpp`](src/core/protocol/packet.cpp) alongside [`packet_stream.cpp`](src/io/packet_stream.cpp) to see how a TCP stream is split back into frames and why the relay keeps encoded and decoded bytes in separate buffers.
-3. Follow the service registration and pairing in [`tunnel_select.cpp`](src/apps/lfrp_tunnel/tunnel_select.cpp) or [`tunnel_epoll.cpp`](src/apps/lfrp_tunnel/tunnel_epoll.cpp). The relay forwards frames between proxy links based on the registered service number.
-4. Follow `handle_tunnel_packet` in [`server_select.cpp`](src/apps/lfrp_server/server_select.cpp) or [`server_epoll.cpp`](src/apps/lfrp_server/server_epoll.cpp) to see the upstream socket open, forward payload, and close when the visitor disconnects.
-
 ## Regression tests
 
 The packet tests cover reference packets and AES ciphertext, packet headers and padding, fragmented and coalesced input, tunnel registration and heartbeats, buffer growth and cleanup, send queues, and connection sequence numbers. The select socket tests open temporary ports to verify listener addresses and successful and refused connections. Add `--defaults` to the loopback script to test the five executables with no arguments.
@@ -102,7 +99,7 @@ On Windows, run the unit tests with the local Visual Studio C++ toolchain and re
 python tests/loopback.py --select build/windows/x64/Debug/bin --extended --restart
 ```
 
-`--extended` checks binary echo from 1 byte to 128 KiB, repeated transfers on one connection, fragmented sends, and recovery after an upstream disconnect on every proxy combination. For combinations using one I/O model throughout, it also tests scanner text, application data before registration, and idle connections that never register. The tunnel must close those connections while existing and new valid connections continue to echo. `--restart` checks overlapping connections and server restart on combinations using one I/O model throughout. Use `--baseline-select` or `--baseline-epoll` to test interoperability with older binaries.
+`--extended` tests binary echo from 1 byte to 128 KiB, repeated and fragmented transfers, and upstream recovery on every proxy combination. It also checks that the relay closes connections that send scanner text in one or two writes or send application data before registration. Existing and new valid connections must continue to echo, and all three proxy processes must stay running. Combinations using a single I/O model also test idle registration timeouts. `--restart` checks overlapping connections and server restart in those combinations. Use `--baseline-select` or `--baseline-epoll` to test interoperability with older binaries.
 
 ## Plaintext debugging
 

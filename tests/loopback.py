@@ -8,6 +8,7 @@ from itertools import product
 import os
 from pathlib import Path
 import re
+from select import select
 import socket
 from socketserver import BaseRequestHandler, ThreadingTCPServer
 import subprocess
@@ -131,29 +132,39 @@ def verify_upstream_recovery(endpoint, upstream, processes):
     wait_for_echo(endpoint, processes)
 
 
-def verify_tunnel_rejects_invalid_input(tunnel_endpoint, proxy_endpoint, plaintext):
+def verify_tunnel_rejects_invalid_input(tunnel_endpoint, proxy_endpoint, plaintext, check_idle):
     # Valid DataEnd from packet_golden.cpp, using the same local test key.
     unauthenticated_data_end = bytes.fromhex(
         'effeeffee7030000140000002a00000007000000' if plaintext else
         '3726c767b202c0839472ee4ae7c2164c9040ed1bb18790190ae8f22c8db7ee74'
     )
+    scanner_text = b'Cookie: mstshash = Administr\r\n'
     samples = (
-        ('scanner text', b'Cookie: mstshash = Administr\r\n'),
-        ('DataEnd before authentication', unauthenticated_data_end),
+        ('scanner text', (scanner_text,)),
+        ('split scanner text', (scanner_text[:8], scanner_text[8:])),
+        ('DataEnd before registration', (unauthenticated_data_end,)),
     )
     # epoll delays native socket close for up to one timer tick beyond its five-second grace period.
     with ExitStack() as stack:
         active = stack.enter_context(socket.create_connection(proxy_endpoint, timeout=8))
         exchange_on_connection(active, b'active route before invalid tunnel input')
-        idle = stack.enter_context(socket.create_connection(tunnel_endpoint, timeout=20))
         pending = []
-        for name, payload in samples:
+        idle = stack.enter_context(socket.create_connection(tunnel_endpoint, timeout=20)) if check_idle else None
+        for name, chunks in samples:
             connection = stack.enter_context(socket.create_connection(tunnel_endpoint, timeout=8))
-            connection.sendall(payload)
+            connection.sendall(chunks[0])
+            if len(chunks) == 2:
+                # Eight bytes are too few for either wire format's base header.
+                # Check that the relay can wait for the rest without closing early.
+                if select([connection], [], [], 0.15)[0]:
+                    raise AssertionError(f'{name}: tunnel responded before the header was complete')
+                connection.sendall(chunks[1])
             pending.append((name, connection))
         # A TCP peer may connect and send nothing. The registration deadline
         # still applies, and the established tunnel must remain usable.
-        for name, connection in [*pending, ('idle before registration', idle)]:
+        if idle is not None:
+            pending.append(('idle before registration', idle))
+        for name, connection in pending:
             try:
                 if connection.recv(1):
                     raise AssertionError(f'{name}: tunnel returned unexpected data')
@@ -220,9 +231,13 @@ def run_case(label, client, tunnel, server, echo, builtin=False, exercise_lifecy
             if extended:
                 verify_transfers(endpoint)
                 verify_upstream_recovery(endpoint, upstream, [process for _, process in processes])
-                if client == tunnel == server:
-                    verify_tunnel_rejects_invalid_input((host, int(tunnel_port)), endpoint, plaintext)
-                    print(f'PASS {tunnel.mode} invalid input, idle registration, and surviving routes', flush=True)
+                check_idle = client == tunnel == server
+                verify_tunnel_rejects_invalid_input((host, int(tunnel_port)), endpoint, plaintext, check_idle)
+                for role, process in processes:
+                    if (status := process.poll()) is not None:
+                        raise AssertionError(f'{role} exited after invalid tunnel input: {status}')
+                suffix = ', including idle registration' if check_idle else ''
+                print(f'PASS {label}: invalid input rejected and routes survived{suffix}', flush=True)
 
             if exercise_lifecycle:
                 with ExitStack() as connections:
@@ -276,7 +291,7 @@ def main():
     parser.add_argument('--baseline-select', type=Path, help='baseline select executable directory')
     parser.add_argument('--baseline-epoll', type=Path, help='baseline epoll executable directory')
     parser.add_argument('--restart', action='store_true', help='restart the server on same-mode routes')
-    parser.add_argument('--extended', action='store_true', help='check binary transfers and upstream recovery on every route')
+    parser.add_argument('--extended', action='store_true', help='check binary transfers, upstream recovery, and invalid tunnel input on every route')
     parser.add_argument('--plaintext', action='store_true', help='use plaintext fixtures for a plaintext build')
     parser.add_argument('--defaults', action='store_true', help='also run all five programs without arguments')
     args = parser.parse_args()
